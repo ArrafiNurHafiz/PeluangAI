@@ -113,49 +113,66 @@ fun Peluang(model: AppModel) {
 private fun Login(model: AppModel) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
-    var server by remember { mutableStateOf(prefs.getString("origin", "").orEmpty()) }
+    val configured = model.serverOrigin.isNotEmpty()
+    var server by remember { mutableStateOf(model.serverOrigin.ifEmpty { prefs.getString("origin", "").orEmpty() }) }
+    val rememberServer: (String) -> Unit = { address -> prefs.edit { putString("origin", address) } }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     Spacer(Modifier.height(24.dp))
     Text("Masuk ke ruang usaha", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-    Text("Gunakan akun dan alamat API dari administrator. Pastikan alamatnya benar sebelum memasukkan kata sandi.",
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!configured) {
+        Text("Masukkan alamat HTTPS dari administrator. Alamat akan disimpan setelah Anda masuk.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Field("Alamat server HTTPS", server) { server = it }
+    }
     Spacer(Modifier.height(gap))
-    Field("Alamat server HTTPS", server) { server = it }
     Field("Nama pengguna", name) { name = it }
     Field("Kata sandi", password, secret = true) { password = it }
     Spacer(Modifier.height(gap))
     Action("Masuk", server.isNotBlank() && name.isNotBlank() && password.isNotEmpty()) {
-        model.login(server, name, password) { address -> prefs.edit { putString("origin", address) } }
+        model.login(server, name, password, rememberServer)
     }
+    OutlinedButton(
+        onClick = { model.enterDemo(server, rememberServer) },
+        enabled = server.isNotBlank() && !model.busy,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) { Text("Masuk demo") }
+    Text("Demo tanpa akun selama 30 menit. Data demo dipakai bersama. Jangan masukkan data pribadi.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
 private fun Menu(model: AppModel) {
     Text("Halo, ${model.username}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
     if (model.isAdmin) Text("Administrator", color = MaterialTheme.colorScheme.primary)
+    if (model.isDemo) Text("Mode demo · Data latihan bersama", color = MaterialTheme.colorScheme.primary)
     Action(Page.Assistant.title) { model.open(Page.Assistant) }
     MenuGroup(model, "Pesanan", Page.Requests to "Susun draf dan terbitkan permintaan",
         Page.Proposals to "Tinjau harga dan beri persetujuan",
         Page.Orders to "Serahkan hasil atau catat pengembalian")
     MenuGroup(model, "Usaha saya", Page.Opportunities to "Temukan permintaan yang cocok",
         Page.Profiles to "Kelola tarif dan kapasitas",
-        Page.Assets to if (model.isAdmin) "Atur aset dan hak akses" else "Lihat aset yang bisa digunakan",
-        Page.Account to if (model.isAdmin) "Kelola anggota dan kata sandi" else "Ubah kata sandi")
+        Page.Assets to if (model.isAdmin) "Atur aset dan hak akses" else "Lihat aset yang bisa digunakan")
+    if (!model.isDemo) {
+        MenuItem(model, Page.Account, if (model.isAdmin) "Kelola anggota dan kata sandi" else "Ubah kata sandi")
+    }
 }
 
 @Composable
 private fun MenuGroup(model: AppModel, title: String, vararg items: Pair<Page, String>) {
     Spacer(Modifier.height(gap))
     Heading(title)
-    for ((page, caption) in items) {
-        HorizontalDivider()
-        Column(Modifier.fillMaxWidth().clickable(enabled = !model.busy, role = androidx.compose.ui.semantics.Role.Button) {
-            model.open(page)
-        }.padding(vertical = 4.dp).heightIn(min = 48.dp)) {
-            Text(page.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Text(caption, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    for ((page, caption) in items) MenuItem(model, page, caption)
+}
+
+@Composable
+private fun MenuItem(model: AppModel, page: Page, caption: String) {
+    HorizontalDivider()
+    Column(Modifier.fillMaxWidth().clickable(enabled = !model.busy, role = androidx.compose.ui.semantics.Role.Button) {
+        model.open(page)
+    }.padding(vertical = 4.dp).heightIn(min = 48.dp)) {
+        Text(page.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Text(caption, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

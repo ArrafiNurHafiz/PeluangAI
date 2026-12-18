@@ -29,6 +29,7 @@ private fun failure(status: Int, body: String, retryAfter: Long?): ApiFailure {
         detail == "Incorrect current password" -> "Kata sandi lama salah."
         detail == "Username already exists" -> "Nama pengguna sudah terdaftar."
         detail == "Invalid request origin" -> "Alamat server tidak sesuai dengan konfigurasi server."
+        detail == "Demo not ready" -> "Data demo belum disiapkan oleh administrator."
         detail == "Slot overlaps another slot" -> "Jadwal bertumpuk dengan slot lain."
         detail == "Rental has not started" -> "Sewa belum dimulai. Perbarui pesanan setelah waktu mulai."
         detail == "Rental already returned" -> "Aset sudah dikembalikan. Perbarui pesanan."

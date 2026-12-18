@@ -16,12 +16,17 @@ enum class Page(val title: String) {
     Profiles("Profil dan slot"), Assets("Aset"), Account("Akun")
 }
 
-class AppModel(private val connect: (String) -> Api = { Api(it) }) : ViewModel() {
+class AppModel(
+    val serverOrigin: String = BuildConfig.PUBLIC_ORIGIN,
+    private val connect: (String) -> Api = { Api(it) },
+) : ViewModel() {
     var page by mutableStateOf(Page.Login)
         private set
     var username by mutableStateOf("")
         private set
     var isAdmin by mutableStateOf(false)
+        private set
+    var isDemo by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
         private set
@@ -47,19 +52,37 @@ class AppModel(private val connect: (String) -> Api = { Api(it) }) : ViewModel()
         revision++
     }
 
-    fun login(address: String, name: String, password: String, rememberServer: (String) -> Unit) {
+    fun login(address: String, name: String, password: String, rememberServer: (String) -> Unit) =
+        startSession(address, rememberServer, demo = false) { api ->
+            api.post("auth/login", json("username" to name.trim(), "password" to password))
+        }
+
+    fun enterDemo(address: String, rememberServer: (String) -> Unit) =
+        startSession(address, rememberServer, demo = true) { api ->
+            try {
+                api.post("auth/guest")
+            } catch (error: ApiFailure) {
+                if (error.status != 404) throw error
+                throw IllegalArgumentException("Mode demo tidak aktif di server ini.")
+            }
+        }
+
+    private fun startSession(
+        address: String, rememberServer: (String) -> Unit, demo: Boolean, authenticate: suspend (Api) -> Unit,
+    ) {
         if (busy) return
         message = ""
         viewModelScope.launch {
             handle {
-                val api = connect(address)
+                val api = connect(serverOrigin.ifEmpty { address })
                 require(api.get("ready").getBoolean("ready")) { "Server belum siap." }
-                api.post("auth/login", json("username" to name.trim(), "password" to password))
+                authenticate(api)
                 val user = api.get("auth/me")
                 username = user.getString("username")
                 isAdmin = user.getBoolean("is_admin")
+                isDemo = demo
                 session = api
-                rememberServer(address.trim())
+                if (serverOrigin.isEmpty()) rememberServer(address.trim())
                 open(Page.Menu)
             }
         }
@@ -69,6 +92,7 @@ class AppModel(private val connect: (String) -> Api = { Api(it) }) : ViewModel()
         session = null
         username = ""
         isAdmin = false
+        isDemo = false
         copyRequest = null
         open(Page.Login)
     }

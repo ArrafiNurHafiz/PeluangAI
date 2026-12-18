@@ -96,7 +96,7 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("{}"))
         server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
         server.enqueue(MockResponse().setBody(records))
-        val model = AppModel { Api(it, client) }
+        val model = AppModel(serverOrigin = "") { Api(it, client) }
         ui.setContent { Peluang(model) }
         ui.runOnIdle { model.login(origin, "member", "example") {} }
         tap(page.title)
@@ -206,12 +206,50 @@ class SessionTest {
         ui.onNodeWithText("Catat pengembalian").assertDoesNotExist()
     }
 
+    @Test fun configuredDemoNeedsOneTapAndNeverSendsCredentials() {
+        val guest = """{"username":"demo","is_admin":false}"""
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo.test; Secure; HttpOnly; Path=/").setBody(guest))
+        server.enqueue(MockResponse().setBody(guest))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val model = AppModel(serverOrigin = origin) { Api(it, client) }
+        ui.setContent { Peluang(model) }
+        ui.onNodeWithText("Alamat server HTTPS").assertDoesNotExist()
+        ui.onNodeWithText("Masuk").assertIsNotEnabled()
+        tap("Masuk demo")
+        awaitText("Halo, demo")
+        ui.onNodeWithText("Akun").assertDoesNotExist()
+        assertEquals("/api/v1/ready", server.takeRequest().path)
+        val request = server.takeRequest()
+        assertEquals("/api/v1/auth/guest", request.path)
+        assertEquals("POST", request.method)
+        assertEquals(origin, request.getHeader("Origin"))
+        assertEquals("{}", request.body.readUtf8())
+        assertEquals("peluang_session=demo.test", server.takeRequest().getHeader("Cookie"))
+        ui.onNodeWithText("Keluar").performClick()
+        awaitText("Masuk demo")
+        assertFalse(model.isDemo)
+        assertEquals("/api/v1/auth/logout", server.takeRequest().path)
+    }
+
+    @Test fun unavailableDemoDoesNotSwitchToPasswordLogin() {
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val model = AppModel(serverOrigin = origin) { Api(it, client) }
+        ui.setContent { Peluang(model) }
+        tap("Masuk demo")
+        awaitText("Mode demo tidak aktif di server ini.")
+        ui.onNodeWithText("Kata sandi").assertExists()
+        assertEquals(2, server.requestCount)
+        assertFalse(model.isDemo)
+    }
+
     @Test fun loginNavigateAndExpireSession() {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo; Secure; HttpOnly; Path=/").setBody("""{"username":"buyer","is_admin":false}"""))
         server.enqueue(MockResponse().setBody("""{"username":"buyer","is_admin":false}"""))
         server.enqueue(MockResponse().setResponseCode(401))
-        val model = AppModel { Api(it, client) }
+        val model = AppModel(serverOrigin = "") { Api(it, client) }
         ui.setContent { Peluang(model) }
         ui.onNodeWithText("Alamat server HTTPS").performTextInput(origin)
         ui.onNodeWithText("Nama pengguna").performTextInput("buyer")

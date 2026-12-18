@@ -1,7 +1,20 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Same public HTTPS origin as FastAPI; no database or AI credentials belong in the APK.
+val publicOrigin = providers.environmentVariable("PUBLIC_ORIGIN").orElse("").get()
+if (publicOrigin.isNotEmpty()) {
+    val url = runCatching { URI(publicOrigin) }.getOrNull()
+    require(url != null && url.scheme == "https" && url.host != null && url.userInfo == null &&
+        (url.port == -1 || (url.port in 1..65535 && url.port != 443)) &&
+        publicOrigin == "https://${url.host.lowercase()}" + if (url.port == -1) "" else ":${url.port}") {
+        "PUBLIC_ORIGIN harus berupa origin HTTPS huruf kecil tanpa kredensial, path, atau port default."
+    }
 }
 
 android {
@@ -13,8 +26,12 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "PUBLIC_ORIGIN", "\"$publicOrigin\"")
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
