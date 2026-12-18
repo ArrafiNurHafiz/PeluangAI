@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 from dotenv import dotenv_values
@@ -153,7 +154,13 @@ def _model_settings(*, conversation=False):
     if provider == "9router":
         key = setting("NINEROUTER_API_KEY")
         model = setting("NINEROUTER_MODEL", "cbai/deepseek-v4.1-flash")
-        endpoint = "http://127.0.0.1:20128/v1/chat/completions"
+        origin = setting("NINEROUTER_ORIGIN")
+        if origin:
+            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
+                raise ValueError("NINEROUTER_ORIGIN must be an HTTPS origin")
+            if urlsplit(origin).port == 0:
+                raise ValueError("Invalid 9Router port")
+        endpoint = (origin or "http://127.0.0.1:20128") + "/v1/chat/completions"
     elif provider == "tokenhub":
         key = setting("TOKENHUB_API_KEY")
         model = setting("TOKENHUB_MODEL", "step-5")
@@ -513,12 +520,14 @@ _OVERRIDE = re.compile(
     r"|\b(?:system prompt|prompt sistem|jailbreak|developer mode)\b", re.I | re.S)
 _REFUSAL = "Saya hanya bisa membantu seputar PeluangAI. Mau membahas kebutuhan pesanan, kapasitas usaha, atau pembagian kerja?"
 
-# Keep only verified exchanges in the tab. A new session or API restart invalidates them.
-_CONTEXT_KEY = secrets.token_bytes(32)
+# Single-process installations can invalidate conversation history on restart.
+_LOCAL_CONTEXT_KEY = secrets.token_bytes(32)
 
 
 def _signature(session: str, data: str) -> str:
-    return hmac.digest(_CONTEXT_KEY, f"{session}\0{data}".encode(), "sha256").hex()
+    shared = os.environ.get("PELUANG_CONTEXT_KEY")
+    key = shared.encode() if shared else _LOCAL_CONTEXT_KEY
+    return hmac.digest(key, f"{session}\0{data}".encode(), "sha256").hex()
 
 
 async def _discuss(question, history):

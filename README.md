@@ -15,7 +15,29 @@ Di Linux, siapkan Bash, OpenSSL, `uv` atau Python 3.11+ dengan venv dan pip, ser
 
 Dari terminal kedua, jalankan `curl --fail http://127.0.0.1:3100/api/v1/ready`. Hasil yang diharapkan: `{"ready":true}`. Ini tidak menguji layanan AI. `GET /` mengembalikan 404 karena tidak ada website. Instalasi ini menggunakan volume PostgreSQL tersendiri, bukan data atau akun instalasi web.
 
-## Hubungkan HP Android
+## Akses dari internet: pilih satu
+
+### Vercel — API tanpa komputer lokal
+
+1. Siapkan PostgreSQL eksternal yang dapat diakses melalui TLS. Dari komputer operator tepercaya, ikuti [setup manual](apps/api/README.md#prasyarat-dan-setup-manual-dengan-database-eksternal) untuk migrasi `db/001` hingga `005` pada database kosong dan pembuatan admin. Jangan menjalankan migrasi dari setiap permintaan atau build. Gunakan role aplikasi berizin terbatas untuk runtime.
+2. Impor cabang `backend-android` di [Vercel](https://vercel.com/docs/frameworks/backend/fastapi). Pilih **Root Directory `apps/api`** dan **FastAPI**. Gunakan pengaturan build bawaan. `server:app` memuat seluruh router. Nginx dan `./peluang` tidak digunakan di Vercel.
+3. Atur variabel lingkungan server: `DATABASE_URL` (URL PostgreSQL dengan TLS), `PUBLIC_ORIGIN` (misalnya `https://peluang-api.vercel.app`, tanpa path atau garis miring akhir) dan `PELUANG_CONTEXT_KEY` (buat sekali dengan `openssl rand -hex 32`, simpan sebagai rahasia yang sama untuk semua instance). Gunakan database dan kunci terpisah untuk preview.
+4. Untuk AI, atur `PELUANG_ASSISTANT=9router`, `NINEROUTER_API_KEY`, `NINEROUTER_MODEL` dan `NINEROUTER_ORIGIN` (misalnya `https://router.example.org`). Vercel tidak bisa mengakses 9Router di loopback komputer Anda. Gunakan layanan HTTPS terautentikasi yang hanya mengekspos endpoint model. Atur waktu eksekusi fungsi lebih dari 45 detik.
+5. Sebelum membuka akses, pasang batas permintaan login per IP di Vercel Firewall untuk `/api/v1/auth/login` karena Nginx lokal tidak ikut berjalan. Deploy ulang setelah mengubah konfigurasi. Pastikan domain produksi sama persis dengan `PUBLIC_ORIGIN`.
+
+### Cloudflare Tunnel — server sendiri harus tetap menyala
+
+Jalankan `./peluang setup`, lalu **gantikan** `./peluang start` dengan:
+
+```sh
+TUNNEL_HOST=api.example.org ./peluang tunnel
+```
+
+Ganti `api.example.org` dengan domain sendiri. Jalankan `cloudflared` di mesin yang sama sesuai [panduan Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/). Buat rute **Published application** untuk hostname tersebut ke `http://127.0.0.1:3101` tanpa menimpa header `Host`. Aktifkan HTTPS di Cloudflare. Proksi hanya menerima hostname yang dikonfigurasi dan trafik dengan `X-Forwarded-Proto: https`. Jangan arahkan tunnel langsung ke Uvicorn, PostgreSQL, atau 9Router. Jangan simpan token tunnel dalam Git atau APK.
+
+Untuk kedua opsi, periksa `GET https://<domain>/api/v1/ready`, kemudian login dan `GET auth/me`. Gunakan `https://<domain>/api/v1/` sebagai URL dasar Android dan `https://<domain>` sebagai `Origin` di langkah 5–6 berikut. Gunakan data demo terisolasi untuk pengujian publik.
+
+## Hubungkan HP Android melalui LAN
 
 1. Hentikan `start` dengan Ctrl+C. Hubungkan HP ke jaringan privat server. Gunakan IP server, bukan `127.0.0.1` milik HP.
 2. Siapkan `fullchain.pem` dan `privkey.pem` di direktori khusus server. Sertifikat harus mencakup IP server pada SAN dan dipercaya aplikasi. Jangan menonaktifkan pemeriksaan TLS.

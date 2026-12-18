@@ -81,7 +81,9 @@ Siapkan database PostgreSQL **uji terisolasi**, set `TEST_DATABASE_URL`, lalu ja
 
 Jalankan 9Router di `127.0.0.1:20128`. Pada `apps/api/.env`, pilih `PELUANG_ASSISTANT=9router`, isi `NINEROUTER_API_KEY` dengan token 9Router dan gunakan `NINEROUTER_MODEL=cbai/deepseek-v4.1-flash`. Variabel proses mengalahkan nilai di berkas. Berkas dibaca per permintaan; jangan kirim kunci ke Android.
 
-**Tanya asisten**: `POST /api/v1/agent/chat` menerima `message` (1–1.000 karakter) dan `context` opsional dari balasan `ok` terakhir. Pesan dan hingga empat pasang tanya jawab diteruskan ke DeepSeek melalui 9Router. Jangan sertakan data pribadi. Server memeriksa topik dan jawaban tanpa mengakses pesanan. `refused` dan `unavailable` tidak mengganti konteks. Riwayat tidak disimpan dalam basis data. Konteks terikat pada sesi dan proses API tunggal; setelah restart, mulai percakapan baru. Mode ini hanya aktif dengan 9Router.
+Untuk 9Router di server lain, isi `NINEROUTER_ORIGIN` dengan origin HTTPS tepercaya tanpa path atau garis miring akhir. Token dikirim ke `/v1/chat/completions` pada origin tersebut. Jangan buka panel admin 9Router ke internet.
+
+**Tanya asisten**: `POST /api/v1/agent/chat` menerima `message` (1–1.000 karakter) dan `context` opsional dari balasan `ok` terakhir. Pesan dan hingga empat pasang tanya jawab diteruskan ke DeepSeek melalui 9Router. Jangan sertakan data pribadi. Server memeriksa topik dan jawaban tanpa mengakses pesanan. `refused` dan `unavailable` tidak mengganti konteks. Riwayat tidak disimpan dalam basis data. Konteks terikat pada sesi. Untuk banyak proses, atur `PELUANG_CONTEXT_KEY` yang sama di lingkungan proses, bukan di APK. Tanpa kunci ini konteks berakhir saat proses berganti. Rotasi kunci mengharuskan percakapan baru. Mode ini hanya aktif dengan 9Router.
 
 Untuk analisis kebutuhan, simpan draf terlebih dahulu. Server memeriksa kepemilikan dan mencari kandidat yang benar-benar berminat. 9Router menerima nama kolom yang belum lengkap dan jumlah kandidat melalui Chat Completions. Server memvalidasi JSON model, memakai prioritas pertanyaannya dan menghitung kapasitas, biaya serta selisih dari penawaran tersimpan.
 

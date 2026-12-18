@@ -5,9 +5,19 @@ cd "$(dirname "$0")"
 : "${DATABASE_URL:?Atur DATABASE_URL untuk PostgreSQL aplikasi}"
 engine=${CONTAINER_ENGINE:-podman}
 mounts=()
+export TLS_LISTEN='' TLS_CONFIG='' TUNNEL_CONFIG=''
 if [[ ${1:-} == --local ]]; then
-  export PRIVATE_IP=127.0.0.1 GATEWAY_PORT=3100 TLS_LISTEN='' TLS_CONFIG=''
+  export PRIVATE_IP=127.0.0.1 GATEWAY_PORT=3100
   export PUBLIC_ORIGIN=http://127.0.0.1:3100
+elif [[ ${1:-} == --tunnel ]]; then
+  : "${TUNNEL_HOST:?Atur TUNNEL_HOST ke nama domain Cloudflare}"
+  label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  [[ ${#TUNNEL_HOST} -le 253 && $TUNNEL_HOST =~ ^($label\.)+$label$ ]] || {
+    echo 'Atur TUNNEL_HOST ke nama domain tanpa protokol, port, atau path.' >&2; exit 1;
+  }
+  export PRIVATE_IP=127.0.0.1 GATEWAY_PORT=3101
+  export PUBLIC_ORIGIN="https://$TUNNEL_HOST"
+  export TUNNEL_CONFIG='set_real_ip_from 127.0.0.1; real_ip_header CF-Connecting-IP; if ($http_x_forwarded_proto != https) { return 403; }'
 else
   : "${TLS_DIR:?Atur path absolut TLS_DIR berisi fullchain.pem dan privkey.pem}"
   [[ $TLS_DIR == /* && -r "$TLS_DIR/fullchain.pem" && -r "$TLS_DIR/privkey.pem" ]] || {
@@ -18,6 +28,7 @@ else
   export PUBLIC_ORIGIN="https://$PRIVATE_IP:$GATEWAY_PORT"
   mounts=(-v "$TLS_DIR:/etc/peluang:ro")
 fi
+export GATEWAY_HOST=${PUBLIC_ORIGIN#*://} PUBLIC_SCHEME=${PUBLIC_ORIGIN%%:*}
 .venv/bin/python - <<'PY'
 import os
 from ipaddress import IPv4Address, IPv4Network
@@ -52,6 +63,7 @@ unset TEST_DATABASE_URL
 children+=("$!")
 unset DATABASE_URL TOKENHUB_API_KEY GOOGLE_API_KEY GEMINI_API_KEY NINEROUTER_API_KEY PGPASSWORD PGOPTIONS
 "$engine" run --rm --network host -e PRIVATE_IP -e GATEWAY_PORT -e TLS_LISTEN -e TLS_CONFIG \
+  -e GATEWAY_HOST -e PUBLIC_SCHEME -e TUNNEL_CONFIG \
   -v "$PWD/private.conf.template:/etc/nginx/templates/default.conf.template:ro" \
   "${mounts[@]}" docker.io/library/nginx:1.28-alpine &
 children+=("$!")

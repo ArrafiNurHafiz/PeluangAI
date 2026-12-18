@@ -39,6 +39,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("NINEROUTER_API_KEY", raising=False)
     monkeypatch.delenv("NINEROUTER_MODEL", raising=False)
+    monkeypatch.delenv("NINEROUTER_ORIGIN", raising=False)
     row = dict.fromkeys(agent_api.FIELDS)
     row.update({"status": "draft", "splittable": False})
     db = Database(row)
@@ -208,6 +209,45 @@ CHAT = "/api/v1/agent/chat"
 
 def chat_reply(**fields):
     return {"finish_reason": "stop", "message": {"content": json.dumps(fields)}}
+
+
+@pytest.mark.parametrize("origin", [
+    "https://router.example.org", "http://router.example.org", "https://user@router.example.org",
+    "https://router.example.org/api", "https://router.example.org?debug=1",
+    "https://router.example.org:99999", "https://router.example.org:0",
+])
+def test_hosted_router_sends_credentials_only_to_https_origin(client, monkeypatch, origin):
+    http, _ = client
+    monkeypatch.setenv("NINEROUTER_ORIGIN", origin)
+    monkeypatch.setenv("NINEROUTER_API_KEY", "test-key")
+    sent = []
+
+    async def handle(transport, request):
+        sent.append((str(request.url), request.headers["authorization"]))
+        return httpx.Response(200, json={"choices": [chat_reply(topic="tolak", answer="")]})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    result = http.post(CHAT, json={"message": "Apa itu PeluangAI?"}, headers=HEADERS)
+    if origin == "https://router.example.org":
+        assert sent == [("https://router.example.org/v1/chat/completions", "Bearer test-key")]
+        assert result.json()["status"] == "refused"
+    else:
+        assert sent == []
+        assert result.json()["status"] == "unavailable"
+
+
+def test_chat_context_survives_worker_change_but_not_key_rotation(client, router_transport, monkeypatch):
+    http, _ = client
+    _, replies = router_transport
+    http.cookies.set("peluang_session", "session-a")
+    monkeypatch.setenv("PELUANG_CONTEXT_KEY", "a" * 64)
+    replies.extend([chat_reply(topic="panduan", answer="Susun draf."), chat_reply(allowed=True)] * 2)
+    first = http.post(CHAT, json={"message": "Bagaimana memesan?"}, headers=HEADERS)
+    followup = {"message": "Lalu?", "context": first.json()["context"]}
+    monkeypatch.setattr(agent_api, "_LOCAL_CONTEXT_KEY", b"different-worker")
+    assert http.post(CHAT, json=followup, headers=HEADERS).json()["status"] == "ok"
+    monkeypatch.setenv("PELUANG_CONTEXT_KEY", "b" * 64)
+    assert http.post(CHAT, json=followup, headers=HEADERS).status_code == 409
 
 
 def test_chat_remembers_only_reviewed_messages_in_same_session(client, router_transport, caplog):

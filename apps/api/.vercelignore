@@ -1,0 +1,12 @@
+.env*
+.local/
+.venv/
+.pytest_cache/
+__pycache__/
+*.pem
+*.dump
+test_*.py
+private.sh
+private.conf.template
+install_db.py
+provision_user.py
