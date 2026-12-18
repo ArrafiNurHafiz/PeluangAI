@@ -1,15 +1,28 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-from main import CurrentUser, DB, csrf
+from main import DB, CurrentUser, csrf
 
 router = APIRouter(prefix="/api/v1", tags=["requests"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Unit = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 Specification = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+
+
+def rental_too_long(unit: str | None, start: datetime | None, end: datetime | None) -> bool:
+    return (unit is not None and unit.lower() == "hari" and start is not None and end is not None
+            and end - start > timedelta(hours=24))
 
 
 class RequestDraft(BaseModel):
@@ -36,6 +49,8 @@ class RequestDraft(BaseModel):
     def valid_interval(self):
         if self.starts_at and self.ends_at and self.starts_at >= self.ends_at:
             raise ValueError("Waktu awal harus sebelum waktu akhir")
+        if rental_too_long(self.unit, self.starts_at, self.ends_at):
+            raise ValueError("Durasi sewa maksimal 24 jam")
         if self.deadline and self.starts_at and self.deadline > self.starts_at:
             raise ValueError("Tenggat tidak boleh setelah waktu awal")
         return self
@@ -67,7 +82,9 @@ def validate_publication(values):
     missing = [name for name in FIELDS if values[name] is None]
     if missing:
         raise HTTPException(status_code=422, detail={"missing": missing})
-    if values["deadline"] <= datetime.now(timezone.utc):
+    if rental_too_long(values["unit"], values["starts_at"], values["ends_at"]):
+        raise HTTPException(status_code=422, detail="Durasi sewa maksimal 24 jam")
+    if values["deadline"] <= datetime.now(UTC):
         raise HTTPException(status_code=422, detail="Tenggat harus di masa depan")
 
 
@@ -129,18 +146,32 @@ def publish_request(request_id: int, user: CurrentUser, db: DB) -> dict:
     return request_view(row)
 
 
-# A profile grants access only while its asset assignment is still active.
-MATCH = """
-    JOIN profiles p ON p.user_id = u.id AND p.category IS NOT NULL
-        AND p.region IS NOT NULL AND p.specification IS NOT NULL AND p.rate_idr IS NOT NULL
+# One slot covers the whole interval, including for each part of a split session.
+MATCH_TERMS = """
+    r.status = 'published' AND p.rate_idr IS NOT NULL
+    AND s.starts_at <= r.starts_at AND s.ends_at >= r.ends_at
+    AND lower(p.category) = lower(r.category) AND lower(p.region) = lower(r.region)
+    AND lower(p.specification) = lower(r.specification) AND lower(a.unit) = lower(r.unit)
+"""
+
+# Shared by discovery, agent tools, decisions and locked confirmation. A rental
+# can outlast its slot, even when an incident released the unused quantity.
+AVAILABLE = """
+    s.capacity > s.reserved AND (lower(a.unit) <> 'hari' OR (
+        s.capacity = 1 AND r.ends_at - r.starts_at <= interval '24 hours'
+        AND NOT EXISTS (
+            SELECT 1 FROM slots held JOIN reservations booking ON booking.slot_id = held.id
+            WHERE held.asset_id = a.id AND booking.returned_at IS NULL
+        )
+    ))
+"""
+
+MATCH = f"""
+    JOIN profiles p ON p.user_id = u.id
     JOIN asset_access aa ON aa.asset_id = p.asset_id AND aa.user_id = p.user_id
     JOIN assets a ON a.id = p.asset_id
     JOIN slots s ON s.asset_id = a.id
-    WHERE u.username = %s AND r.owner_id <> u.id AND r.status = 'published'
-      AND r.deadline > now() AND s.starts_at <= r.starts_at AND s.ends_at >= r.ends_at
-      AND s.capacity > s.reserved
-      AND lower(p.category) = lower(r.category) AND lower(p.region) = lower(r.region)
-      AND lower(p.specification) = lower(r.specification) AND lower(a.unit) = lower(r.unit)
+    WHERE u.username = %s AND r.owner_id <> u.id AND r.deadline > clock_timestamp() AND {MATCH_TERMS}
 """
 
 
@@ -155,7 +186,7 @@ def opportunities(user: CurrentUser, db: DB) -> dict:
             EXISTS (SELECT 1 FROM interests i WHERE i.request_id = r.id
                 AND i.user_id = u.id AND i.slot_id = s.id) AS interested
         FROM requests r CROSS JOIN users u
-    """ + MATCH + " ORDER BY r.id, s.id, p.id", (user.username,)).fetchall()
+    """ + MATCH + " AND " + AVAILABLE + " ORDER BY r.id, s.id, p.id", (user.username,)).fetchall()
     return {"items": [{**row, "source": "internal", "reason": "Kategori, wilayah, spesifikasi, satuan dan waktu cocok; kapasitas tersedia."} for row in rows],
             "empty_reason": None if rows else "Belum ada peluang cocok. Periksa profil, wilayah, spesifikasi, satuan dan slot Anda."}
 
@@ -172,10 +203,12 @@ def lock_asset_for_slot(db, slot_id):
 def express_interest(request_id: int, slot_id: int, user: CurrentUser, db: DB) -> dict:
     locked_request(db, request_id, user)
     lock_asset_for_slot(db, slot_id)
-    match = db.execute("SELECT u.id FROM requests r CROSS JOIN users u " + MATCH +
+    match = db.execute(f"SELECT u.id, {AVAILABLE} AS available FROM requests r CROSS JOIN users u {MATCH}"
                        " AND r.id = %s AND s.id = %s LIMIT 1", (user.username, request_id, slot_id)).fetchone()
     if not match:
         raise HTTPException(status_code=403, detail="Anda tidak berhak menyatakan minat pada slot ini")
+    if not match["available"]:
+        raise HTTPException(status_code=409, detail="Kapasitas slot tidak tersedia")
     db.execute("INSERT INTO interests (request_id, user_id, slot_id) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
                (request_id, match["id"], slot_id))
     return {"request_id": request_id, "slot_id": slot_id, "interested": True}

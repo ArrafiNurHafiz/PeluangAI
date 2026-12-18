@@ -1,0 +1,145 @@
+"""Exercise the deployed FastAPI entry point with real sessions and independent transactions."""
+import json
+import os
+import secrets
+from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from main import hasher
+from server import app
+
+ORIGIN = 'https://testserver'
+HEADERS = {'Origin': ORIGIN, 'X-Requested-With': 'XMLHttpRequest'}
+
+
+@pytest.fixture
+def participants(monkeypatch):
+    dsn = os.getenv('TEST_DATABASE_URL')
+    if not dsn:
+        pytest.skip('TEST_DATABASE_URL must point to an isolated PostgreSQL database')
+    schema = 'flow_' + uuid4().hex
+    namespace = sql.Identifier(schema)
+    monkeypatch.setenv('PUBLIC_ORIGIN', ORIGIN)
+    monkeypatch.setenv('DATABASE_URL', make_conninfo(dsn, options=f'-csearch_path={schema}'))
+    with psycopg.connect(dsn, autocommit=True) as db, ExitStack() as stack:
+        db.execute(sql.SQL('CREATE SCHEMA {}').format(namespace))
+        stack.callback(db.execute, sql.SQL('DROP SCHEMA {} CASCADE').format(namespace))
+        db.execute(sql.SQL('SET search_path TO {}').format(namespace))
+        for migration in sorted((Path(__file__).resolve().parents[2] / 'db').glob('[0-9][0-9][0-9]_*.sql')):
+            db.execute(migration.read_text())
+        password = secrets.token_urlsafe(24)
+        db.execute("INSERT INTO users(username,password_hash,is_admin) VALUES ('admin',%s,true)",
+                   (hasher.hash(password),))
+        clients = {}
+        for name in ('admin', 'buyer', 'dapur_a', 'dapur_b', 'dapur_c', 'dapur_d'):
+            credentials = {'username': name, 'password': password}
+            if name != 'admin':
+                assert clients['admin'].post('/api/v1/admin/users', json=credentials).status_code == 201
+            client = stack.enter_context(TestClient(app, base_url=ORIGIN, headers=HEADERS))
+            assert client.post('/api/v1/auth/login', json=credentials).status_code == 200
+            clients[name] = client
+        yield clients, db
+
+
+def test_replan_requires_fresh_consent_then_fulfills_exactly_once(participants, monkeypatch):
+    clients, db = participants
+    admin, buyer = clients['admin'], clients['buyer']
+    assert admin.get('/api/v1/ready').json() == {'ready': True}
+    ids = {u['username']: u['id'] for u in admin.get('/api/v1/admin/users').json()}
+    common = {'category': 'Katering', 'region': 'Bandung', 'specification': 'Nasi ayam'}
+    start = datetime.now(UTC) + timedelta(days=2)
+    interval = {'starts_at': start.isoformat(), 'ends_at': (start + timedelta(hours=2)).isoformat()}
+    draft = buyer.post('/api/v1/requests', json={
+        **common, **interval, 'unit': 'kotak', 'quantity': 300, 'budget_idr': 3_000_000,
+        'deadline': (start - timedelta(days=1)).isoformat(), 'splittable': True,
+    }).json()
+    request = f"/api/v1/requests/{draft['id']}"
+    assert buyer.post(request + '/publish').status_code == 200
+    interests = {}
+    for name, capacity in [('dapur_a', 150), ('dapur_b', 150), ('dapur_c', 100), ('dapur_d', 80)]:
+        provider = clients[name]
+        asset = admin.post('/api/v1/assets', json={'name': name, 'unit': 'kotak'}).json()['id']
+        assert admin.put(f'/api/v1/assets/{asset}/access/{ids[name]}').status_code == 200
+        assert provider.post('/api/v1/profiles', json={**common, 'asset_id': asset, 'rate_idr': 10_000}).status_code == 201
+        slot = provider.post('/api/v1/slots', json={**interval, 'asset_id': asset, 'capacity': capacity}).json()['id']
+        assert provider.get('/api/v1/opportunities').json()['items'][0]['available'] == capacity
+        interests[name] = f'{request}/interests/{slot}'
+        assert provider.post(interests[name]).status_code == 201
+
+    def plan(expected):
+        result = buyer.post(request + '/proposals').json()
+        assert {a['provider_id']: a['quantity'] for a in result['allocations']} == {ids[k]: v for k, v in expected.items()}
+        assert result['decisions'] == []
+        return f"/api/v1/proposals/{result['id']}"
+
+    def approve(path, *names):
+        for name in names:
+            assert clients[name].post(path + '/decision', json={'approved': True}).status_code == 200
+
+    key = {'Idempotency-Key': 'android-retry'}
+    original = plan({'dapur_a': 150, 'dapur_b': 150})
+    approve(original, 'buyer', 'dapur_a', 'dapur_b')
+    assert clients['dapur_b'].delete(interests['dapur_b']).status_code == 200
+    assert buyer.post(original + '/confirm', headers=key).status_code == 409
+    # Only the external model is simulated. The tool must use real, current eligibility.
+    monkeypatch.setenv('PELUANG_ASSISTANT', '9router')
+    monkeypatch.setenv('NINEROUTER_ORIGIN', 'https://router.example.org')
+    monkeypatch.setenv('NINEROUTER_API_KEY', secrets.token_urlsafe(16))
+
+    async def model(transport, req):
+        assert str(req.url) == 'https://router.example.org/v1/chat/completions'
+        last = json.loads(req.content)['messages'][-1]
+        if last['role'] == 'user':
+            choice = {'finish_reason': 'tool_calls', 'message': {'tool_calls': [{
+                'id': 'lookup', 'type': 'function',
+                'function': {'name': 'search_candidates', 'arguments': '{}'},
+            }]}}
+        else:
+            assert last['role'] == 'tool' and json.loads(last['content'])['count'] == 3
+            choice = {'finish_reason': 'stop', 'message': {'content': '{"missing":[],"advice":"review"}'}}
+        return httpx.Response(200, json={'choices': [choice]})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', model)
+    advice = buyer.post('/api/v1/agent/turn', json={'request_id': draft['id']}).json()
+    assert advice['status'] == 'ok' and advice['steps'][0]['result'] == 'ok'
+    assert {c['provider_id'] for c in advice['candidates']} == {ids[n] for n in ('dapur_a', 'dapur_c', 'dapur_d')}
+    assert db.execute("SELECT count(*) FROM proposals WHERE status='active'").fetchone() == (0,)
+
+    revised = plan({'dapur_a': 150, 'dapur_c': 100, 'dapur_d': 50})
+    assert buyer.get(revised).json()['total_idr'] == 3_000_000
+    approve(revised, 'buyer', 'dapur_c', 'dapur_d')
+    assert buyer.post(revised + '/confirm', headers=key).status_code == 409
+    assert clients['dapur_a'].delete(interests['dapur_a']).status_code == 200
+    short = plan({'dapur_c': 100, 'dapur_d': 80})
+    assert buyer.get(short).json()['shortage'] == 120
+    approve(short, 'buyer', 'dapur_c', 'dapur_d')
+    assert buyer.post(short + '/confirm', headers=key).status_code == 409
+    assert db.execute('SELECT sum(reserved) FROM slots').fetchone() == (0,)
+
+    assert clients['dapur_a'].post(interests['dapur_a']).status_code == 201
+    providers = ('dapur_a', 'dapur_c', 'dapur_d')
+    final = plan({'dapur_a': 150, 'dapur_c': 100, 'dapur_d': 50})
+    approve(final, 'buyer', *providers)
+    order_id = buyer.post(final + '/confirm', headers=key).json()['order_id']
+    assert buyer.post(final + '/confirm', headers=key).json()['order_id'] == order_id
+    assert db.execute('SELECT count(*),sum(quantity) FROM reservations').fetchone() == (3, 300)
+    order = f'/api/v1/orders/{order_id}'
+    assert clients['dapur_b'].get(order).status_code == 403
+    for name in providers:
+        provider = clients[name]
+        task, = provider.get(order).json()['tasks']
+        action = f"/api/v1/tasks/{task['id']}/transition"
+        assert provider.post(action, json={'action': 'submit'}).status_code == 200
+        assert buyer.post(action, json={'action': 'accept'}).status_code == 200
+    assert buyer.get(order).json()['status'] == 'completed'
+    assert buyer.post('/api/v1/auth/logout').status_code == 204
+    assert buyer.get(order).status_code == 401

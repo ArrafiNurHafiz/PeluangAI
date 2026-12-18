@@ -36,7 +36,7 @@ def initialize(db):
         db.execute(sql.SQL('CREATE ROLE peluang_app LOGIN PASSWORD {}').format(sql.Literal(verifier)))
     db.execute('GRANT USAGE ON SCHEMA public TO peluang_app')
     db.execute('GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO peluang_app')
-    db.execute('GRANT DELETE ON sessions, asset_access, interests TO peluang_app')
+    db.execute('GRANT DELETE ON sessions, login_limits, asset_access, interests TO peluang_app')
     db.execute('GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO peluang_app')
 
     if not db.execute('SELECT 1 FROM users LIMIT 1').fetchone():

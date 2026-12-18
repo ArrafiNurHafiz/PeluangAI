@@ -26,6 +26,14 @@ def test_readiness_does_not_pass_or_expose_configuration_without_database(monkey
         assert response.json() == {"detail": "Service not ready"}
 
 
+def test_unavailable_database_does_not_expose_server_details(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with TestClient(app) as client:
+        response = client.get("/api/v1/auth/me")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Service not ready"}
+
+
 def test_login_rejects_cross_origin_and_missing_custom_header_without_database(monkeypatch):
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://testserver")
     with TestClient(app, base_url="https://testserver") as client:

@@ -29,7 +29,7 @@ def api(monkeypatch, password_hash):
         pytest.skip("TEST_DATABASE_URL must point to an isolated PostgreSQL test database")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://testserver")
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as db:
-        for migration in ("001_auth_assets.sql", "002_profiles.sql"):
+        for migration in ("001_auth_assets.sql", "002_profiles.sql", "007_login_limits.sql"):
             schema = (Path(__file__).resolve().parents[2] / "db" / migration).read_text()
             db.execute(schema.replace("CREATE TABLE ", "CREATE TEMP TABLE "))
         for username, admin in (("admin", True), ("member", False)):
@@ -87,6 +87,25 @@ def test_session_lifecycle_and_expiration(api):
     assert login(client).status_code == 200
     assert client.post("/api/v1/auth/logout", headers=HEADERS).status_code == 204
     assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_login_limit_precedes_verification_and_expires(api, monkeypatch):
+    client, db = api
+    monkeypatch.delenv("VERCEL", raising=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(main, "_verified_account", lambda *_: None)
+        for i in range(10):
+            client.headers["X-Vercel-Forwarded-For"] = f"192.0.2.{i}"
+            assert login(client, username=f"user{i}").status_code == 401
+    denied = login(client)
+    assert denied.status_code == 429 and 0 < int(denied.headers["Retry-After"]) <= 60
+    assert db.execute("SELECT 1 FROM sessions").fetchone() is None
+    monkeypatch.setenv("VERCEL", "1")
+    assert login(client).status_code == 200
+    db.execute("UPDATE login_limits SET expires_at = now() - interval '1 second'")
+    monkeypatch.delenv("VERCEL")
+    assert login(client).status_code == 200
+    assert db.execute("SELECT attempts FROM login_limits").fetchall() == [{"attempts": 1}]
 
 
 def test_invalid_login_does_not_reflect_password(api):

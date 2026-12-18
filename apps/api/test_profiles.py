@@ -1,6 +1,5 @@
 """Resource API tests use session-local PostgreSQL tables only."""
 import os
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -10,10 +9,9 @@ from psycopg.rows import dict_row
 
 from main import User, current_user, database
 from profiles import router
-
+from test_planning import install_schema
 
 HEADERS = {"Origin": "https://testserver", "X-Requested-With": "XMLHttpRequest"}
-ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -23,9 +21,7 @@ def api(monkeypatch):
         pytest.skip("TEST_DATABASE_URL must point to an isolated PostgreSQL test database")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://testserver")
     with psycopg.connect(dsn, row_factory=dict_row) as db:
-        for name in ("001_auth_assets.sql", "002_profiles.sql"):
-            sql = (ROOT / "db" / name).read_text().replace("CREATE TABLE ", "CREATE TEMP TABLE ")
-            db.execute(sql)
+        install_schema(db)
         db.execute("INSERT INTO users (username, password_hash, is_admin) VALUES ('admin', 'x', true), ('member', 'x', false), ('other', 'x', false)")
         db.execute("INSERT INTO assets (name, unit) VALUES ('Oven', 'box')")
         db.commit()
@@ -72,6 +68,23 @@ def test_access_profile_drafts_and_revocation(api):
     identity["user"] = User(username="member", is_admin=False)
     assert client.get("/api/v1/profiles").json() == []
     assert client.patch(f"/api/v1/profiles/{created['id']}", headers=HEADERS, json={"rate_idr": 10}).status_code == 403
+
+
+def test_rental_slot_represents_one_physical_asset(api):
+    client, db, identity = api
+    db.execute("UPDATE assets SET unit='HARI'")
+    db.commit()
+    client.put("/api/v1/assets/1/access/2", headers=HEADERS)
+    identity["user"] = User(username="member", is_admin=False)
+    slot = {"starts_at": "2027-01-01T08:00:00Z", "ends_at": "2027-01-02T08:00:00Z", "capacity": 2}
+    assert client.post("/api/v1/slots", headers=HEADERS, json={**slot, "asset_id": 1}).status_code == 422
+    created = client.post("/api/v1/slots", headers=HEADERS, json={**slot, "asset_id": 1, "capacity": 1})
+    assert created.status_code == 201
+    assert client.patch(f"/api/v1/slots/{created.json()['id']}", headers=HEADERS, json=slot).status_code == 422
+    assert client.get("/api/v1/slots?asset_id=1").json()[0]["capacity"] == 1
+    updated = client.patch(f"/api/v1/slots/{created.json()['id']}", headers=HEADERS,
+                           json={**slot, "capacity": 1, "ends_at": "2027-01-01T18:00:00Z"})
+    assert updated.status_code == 200 and updated.json()["capacity"] == 1
 
 
 def test_slots_overlap_boundaries_reserved_and_access(api):

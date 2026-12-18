@@ -1,18 +1,26 @@
 import hashlib
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import urlsplit
 
 import psycopg
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from fastapi.security import APIKeyCookie
 from psycopg.rows import dict_row
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+)
 
 SESSION_COOKIE = "peluang_session"
 SESSION_SECONDS = 8 * 60 * 60
@@ -39,7 +47,16 @@ def public_origin() -> str:
 
 
 def database():
-    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        raise HTTPException(status_code=503, detail="Service not ready")
+    # Transaction poolers can assign the next transaction to a different backend.
+    try:
+        conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5, prepare_threshold=None)
+    except psycopg.ProgrammingError:
+        raise HTTPException(status_code=503, detail="Service not ready") from None
+    with conn:
+        conn.execute("SET LOCAL TIME ZONE 'UTC'")
         yield conn
 
 
@@ -92,14 +109,21 @@ class Asset(AssetInput):
     id: int
 
 
-def csrf(request: Request) -> None:
-    if (request.headers.get("origin") != public_origin()
-            or request.headers.get("x-requested-with") != "XMLHttpRequest"):
+def csrf(
+    origin: Annotated[str | None, Header(alias="Origin", description="Required: exact API origin")] = None,
+    requested_with: Annotated[str | None, Header(alias="X-Requested-With", description="Required: XMLHttpRequest")] = None,
+) -> None:
+    try:
+        expected = public_origin()
+    except (RuntimeError, ValueError):
+        raise HTTPException(status_code=503, detail="Service not ready") from None
+    if origin != expected or requested_with != "XMLHttpRequest":
         raise HTTPException(status_code=403, detail="Invalid request origin")
 
 
-def current_user(request: Request, db: DB) -> User:
-    token = request.cookies.get(SESSION_COOKIE)
+def current_user(
+    db: DB, token: Annotated[str | None, Depends(APIKeyCookie(name=SESSION_COOKIE, auto_error=False))],
+) -> User:
     if not token or not token.isascii() or len(token) > 128:
         raise HTTPException(status_code=401, detail="Authentication required")
     row = db.execute(
@@ -116,6 +140,13 @@ CurrentUser = Annotated[User, Depends(current_user)]
 app = FastAPI(title="PeluangAI API", openapi_url="/api/v1/openapi.json", docs_url=None, redoc_url=None)
 
 
+@app.exception_handler(psycopg.OperationalError)
+async def database_error(request: Request, exc: psycopg.OperationalError):
+    if isinstance(exc, (psycopg.errors.DeadlockDetected, psycopg.errors.SerializationFailure)):
+        return JSONResponse(status_code=409, content={"detail": "Concurrent change; reload and retry"})
+    return JSONResponse(status_code=503, content={"detail": "Service not ready"})
+
+
 @app.exception_handler(RequestValidationError)
 async def invalid_input(request: Request, exc: RequestValidationError):
     # FastAPI's default includes submitted values, including invalid passwords.
@@ -130,11 +161,14 @@ def readiness() -> dict[str, bool]:
         public_origin()
         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=3) as conn:
             conn.execute("SET LOCAL statement_timeout = '2s'")
-            tables = ("users sessions assets asset_access profiles slots requests interests proposals "
+            tables = ("users sessions login_limits assets asset_access profiles slots requests interests proposals "
                       "proposal_allocations proposal_decisions orders reservations tasks incidents incident_approvals")
             if not conn.execute("""
                 SELECT EXISTS (SELECT 1 FROM users WHERE is_admin)
                     AND bool_and(to_regclass(name) IS NOT NULL)
+                    AND EXISTS (SELECT 1 FROM pg_attribute
+                                WHERE attrelid=to_regclass('reservations')
+                                  AND attname='returned_at' AND NOT attisdropped)
                     AND (SELECT count(*) = 2 FROM pg_attribute
                          WHERE attrelid=to_regclass('proposal_allocations')
                            AND attname IN ('profile_rate_idr', 'note') AND NOT attisdropped)
@@ -157,8 +191,35 @@ def _verified_account(db: DB, username: str, password: SecretStr) -> dict | None
     return row
 
 
-@app.post("/api/v1/auth/login", dependencies=[Depends(csrf)])
-def login(payload: Login, response: Response, db: DB) -> User:
+def _limit_login(request: Request, db: DB) -> None:
+    source = request.client.host if request.client else "unknown"
+    if os.getenv("VERCEL") == "1":
+        source = request.headers.get("x-vercel-forwarded-for", source)
+    digest = hashlib.sha256(source.encode()).digest()
+    limit = db.execute("""
+        INSERT INTO login_limits AS l (source_hash, attempts, expires_at)
+        VALUES (%s, 1, now() + interval '1 minute')
+        ON CONFLICT (source_hash) DO UPDATE SET
+            attempts = CASE WHEN l.expires_at <= now() THEN 1 ELSE least(l.attempts + 1, 11) END,
+            expires_at = CASE WHEN l.expires_at <= now() THEN excluded.expires_at ELSE l.expires_at END
+        RETURNING attempts, ceil(extract(epoch FROM expires_at - now()))::int AS retry_after
+    """, (digest,)).fetchone()
+    if limit["attempts"] == 1:
+        db.execute("""
+            DELETE FROM login_limits WHERE source_hash IN
+                (SELECT source_hash FROM login_limits WHERE expires_at <= now() LIMIT 100 FOR UPDATE SKIP LOCKED)
+        """)
+    # Persist even a failed attempt and release the lock before expensive Argon2 work.
+    db.commit()
+    if limit["attempts"] > 10:
+        raise HTTPException(status_code=429, detail="Too many login attempts",
+                            headers={"Retry-After": str(limit["retry_after"])})
+
+
+@app.post("/api/v1/auth/login", dependencies=[Depends(csrf)],
+          responses={429: {"description": "Retry after the indicated delay"}})
+def login(payload: Login, request: Request, response: Response, db: DB) -> User:
+    _limit_login(request, db)
     row = _verified_account(db, payload.username, payload.password)
     if row is None:
         raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -167,7 +228,7 @@ def login(payload: Login, response: Response, db: DB) -> User:
 
 def _issue_session(row: dict, response: Response, db: DB) -> User:
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=SESSION_SECONDS)
+    expires_at = datetime.now(UTC) + timedelta(seconds=SESSION_SECONDS)
     # Recheck after Argon2. FOR SHARE orders the insert against password updates
     # so a concurrent change either revokes this session or prevents its creation.
     inserted = db.execute("""

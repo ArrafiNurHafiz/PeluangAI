@@ -1,10 +1,17 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-from main import CurrentUser, DB, csrf
+from main import DB, CurrentUser, csrf
 
 router = APIRouter(prefix="/api/v1", tags=["profiles and slots"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -43,7 +50,7 @@ class SlotInput(BaseModel):
     def utc_time(cls, value):
         if value.utcoffset() is None:
             raise ValueError("Timezone is required")
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
 
     @model_validator(mode="after")
     def valid_interval(self):
@@ -57,8 +64,10 @@ class SlotCreate(SlotInput):
 
 
 def lock_asset(db, asset_id):
-    if not db.execute("SELECT id FROM assets WHERE id = %s FOR UPDATE", (asset_id,)).fetchone():
+    asset = db.execute("SELECT unit FROM assets WHERE id = %s FOR UPDATE", (asset_id,)).fetchone()
+    if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    return asset["unit"]
 
 
 def require_access(db, asset_id, username):
@@ -119,14 +128,14 @@ def list_profiles(user: CurrentUser, db: DB):
 
 @router.post("/profiles", dependencies=[Depends(csrf)], status_code=201)
 def create_profile(payload: ProfileCreate, user: CurrentUser, db: DB):
-    lock_asset(db, payload.asset_id)
+    unit = lock_asset(db, payload.asset_id)
     user_id = require_access(db, payload.asset_id, user.username)
     row = db.execute(
         "INSERT INTO profiles (user_id, asset_id, category, region, specification, rate_idr) "
         "VALUES (%s, %s, %s, %s, %s, %s) RETURNING *",
         (user_id, payload.asset_id, payload.category, payload.region, payload.specification, payload.rate_idr),
     ).fetchone()
-    row["unit"] = db.execute("SELECT unit FROM assets WHERE id = %s", (payload.asset_id,)).fetchone()["unit"]
+    row["unit"] = unit
     return row
 
 
@@ -135,7 +144,7 @@ def edit_profile(profile_id: int, payload: ProfileFields, user: CurrentUser, db:
     row = db.execute("SELECT asset_id FROM profiles WHERE id = %s", (profile_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Profile not found")
-    lock_asset(db, row["asset_id"])
+    unit = lock_asset(db, row["asset_id"])
     user_id = require_access(db, row["asset_id"], user.username)
     changes = payload.model_dump(exclude_unset=True)
     if changes:
@@ -148,7 +157,7 @@ def edit_profile(profile_id: int, payload: ProfileFields, user: CurrentUser, db:
         row = db.execute("SELECT * FROM profiles WHERE id = %s AND user_id = %s", (profile_id, user_id)).fetchone()
     if not row:
         raise HTTPException(status_code=403, detail="Profile owner required")
-    row["unit"] = db.execute("SELECT unit FROM assets WHERE id = %s", (row["asset_id"],)).fetchone()["unit"]
+    row["unit"] = unit
     return row
 
 
@@ -158,19 +167,21 @@ def list_slots(asset_id: int, user: CurrentUser, db: DB):
     return db.execute("SELECT * FROM slots WHERE asset_id = %s ORDER BY starts_at, id", (asset_id,)).fetchall()
 
 
-def check_overlap(db, asset_id, starts_at, ends_at, slot_id=0):
+def validate_slot(db, asset_id, unit, payload, slot_id=0):
+    if unit.lower() == "hari" and payload.capacity != 1:
+        raise HTTPException(status_code=422, detail="Kapasitas tiap aset sewa harus satu")
     if db.execute(
         "SELECT id FROM slots WHERE asset_id = %s AND id <> %s AND starts_at < %s AND ends_at > %s LIMIT 1",
-        (asset_id, slot_id, ends_at, starts_at),
+        (asset_id, slot_id, payload.ends_at, payload.starts_at),
     ).fetchone():
         raise HTTPException(status_code=409, detail="Slot overlaps another slot")
 
 
 @router.post("/slots", dependencies=[Depends(csrf)], status_code=201)
 def create_slot(payload: SlotCreate, user: CurrentUser, db: DB):
-    lock_asset(db, payload.asset_id)
+    unit = lock_asset(db, payload.asset_id)
     require_access(db, payload.asset_id, user.username)
-    check_overlap(db, payload.asset_id, payload.starts_at, payload.ends_at)
+    validate_slot(db, payload.asset_id, unit, payload)
     return db.execute(
         "INSERT INTO slots (asset_id, starts_at, ends_at, capacity) VALUES (%s, %s, %s, %s) RETURNING *",
         (payload.asset_id, payload.starts_at, payload.ends_at, payload.capacity),
@@ -182,12 +193,16 @@ def edit_slot(slot_id: int, payload: SlotInput, user: CurrentUser, db: DB):
     row = db.execute("SELECT asset_id FROM slots WHERE id = %s", (slot_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Slot not found")
-    lock_asset(db, row["asset_id"])
+    unit = lock_asset(db, row["asset_id"])
     require_access(db, row["asset_id"], user.username)
-    slot = db.execute("SELECT * FROM slots WHERE id = %s FOR UPDATE", (slot_id,)).fetchone()
+    slot = db.execute("SELECT reserved FROM slots WHERE id = %s FOR UPDATE", (slot_id,)).fetchone()
     if slot["reserved"]:
         raise HTTPException(status_code=409, detail="Reserved slot cannot be changed")
-    check_overlap(db, row["asset_id"], payload.starts_at, payload.ends_at, slot_id)
+    validate_slot(db, row["asset_id"], unit, payload, slot_id)
+    if unit.lower() == "hari" and db.execute(
+        "SELECT 1 FROM reservations WHERE slot_id=%s AND returned_at IS NULL LIMIT 1", (slot_id,)
+    ).fetchone():
+        raise HTTPException(status_code=409, detail="Pengembalian aset belum tercatat")
     return db.execute(
         "UPDATE slots SET starts_at = %s, ends_at = %s, capacity = %s WHERE id = %s RETURNING *",
         (payload.starts_at, payload.ends_at, payload.capacity, slot_id),

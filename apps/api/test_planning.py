@@ -9,16 +9,29 @@ from threading import Barrier
 
 import psycopg
 import pytest
-from psycopg import sql
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg import sql
 from psycopg.rows import dict_row
 
 from main import database
 from planning import eligible_candidates, router
+from profiles import router as profiles_router
 from requests_api import router as requests_router
 
 HEADERS = {"Origin": "https://testserver", "X-Requested-With": "XMLHttpRequest"}
+
+
+def install_schema(db, *, temporary=True):
+    root = Path(__file__).resolve().parents[2] / "db"
+    for name in ("001_auth_assets.sql", "002_profiles.sql", "003_requests.sql", "004_planning.sql",
+                 "005_price_offers.sql", "006_rental_returns.sql"):
+        migration = (root / name).read_text()
+        if temporary:
+            migration = migration.replace("CREATE TABLE ", "CREATE TEMP TABLE ")
+            migration = migration.replace("CREATE FUNCTION ", "CREATE FUNCTION pg_temp.")
+            migration = migration.replace("EXECUTE FUNCTION invalidate_", "EXECUTE FUNCTION pg_temp.invalidate_")
+        db.execute(migration)
 
 
 @pytest.fixture
@@ -28,12 +41,7 @@ def api(monkeypatch):
         pytest.skip("TEST_DATABASE_URL must point to an isolated PostgreSQL database")
     monkeypatch.setenv("PUBLIC_ORIGIN", "https://testserver")
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=True) as db:
-        root = Path(__file__).resolve().parents[2] / "db"
-        for name in ("001_auth_assets.sql", "002_profiles.sql", "003_requests.sql", "004_planning.sql", "005_price_offers.sql"):
-            sql = (root / name).read_text().replace("CREATE TABLE ", "CREATE TEMP TABLE ")
-            sql = sql.replace("CREATE FUNCTION ", "CREATE FUNCTION pg_temp.")
-            sql = sql.replace("EXECUTE FUNCTION invalidate_", "EXECUTE FUNCTION pg_temp.invalidate_")
-            db.execute(sql)
+        install_schema(db)
         ids = {}
         for name in ("owner", "alice", "bob", "outsider"):
             ids[name] = db.execute("INSERT INTO users(username,password_hash) VALUES (%s,'unused') RETURNING id", (name,)).fetchone()["id"]
@@ -43,6 +51,7 @@ def api(monkeypatch):
         app = FastAPI()
         app.include_router(router)
         app.include_router(requests_router)
+        app.include_router(profiles_router)
 
         def connection():
             with db.transaction():
@@ -501,9 +510,7 @@ def concurrent_api(monkeypatch):
     setup = psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
     setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     setup.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-    root = Path(__file__).resolve().parents[2] / "db"
-    for name in ("001_auth_assets.sql", "002_profiles.sql", "003_requests.sql", "004_planning.sql", "005_price_offers.sql"):
-        setup.execute((root / name).read_text())
+    install_schema(setup, temporary=False)
     ids = {}
     for name in ("owner", "alice"):
         ids[name] = setup.execute(
@@ -682,6 +689,202 @@ def test_remaining_capacity_keeps_compatible_plan_confirmable(concurrent_api):
         assert client.post(f"/api/v1/proposals/{two}/confirm",
                            headers={**HEADERS, "Idempotency-Key": "different-key"}).status_code == 200
         assert db.execute("SELECT reserved FROM slots").fetchone()["reserved"] == 100
+
+
+@pytest.mark.parametrize(("unit", "expected"), [("sesi", [200, 200]), ("hari", [200, 409])])
+def test_concurrent_bookings_across_distinct_slots_of_one_asset(concurrent_api, unit, expected):
+    app, db, request_ids = concurrent_api
+    db.execute("UPDATE assets SET unit=%s", (unit.upper(),))
+    db.execute("UPDATE requests SET unit=%s, quantity=1", (unit,))
+    db.execute("UPDATE slots SET capacity=1")
+    later = db.execute("""INSERT INTO slots(asset_id,starts_at,ends_at,capacity)
+        SELECT asset_id, ends_at, ends_at+interval '3 hours', 1 FROM slots RETURNING id""").fetchone()["id"]
+    db.execute("""UPDATE requests SET starts_at=starts_at+interval '3 hours', ends_at=ends_at+interval '3 hours'
+                  WHERE id=%s""", (request_ids[1],))
+    db.execute("UPDATE interests SET slot_id=%s WHERE request_id=%s", (later, request_ids[1]))
+    plans = ready_proposals(app, request_ids)
+    results = simultaneous_confirmations(app, db, plans, ["first", "second"])
+    assert sorted(status for status, _ in results) == expected
+    assert db.execute("SELECT sum(reserved) AS n FROM slots").fetchone()["n"] == expected.count(200)
+    if unit == "hari":
+        loser = next(i for i, (status, _) in enumerate(results) if status == 409)
+        assert eligible_candidates(db, request_ids[loser], "owner") == []
+        assert db.execute("SELECT status FROM proposals WHERE id=%s", (plans[loser],)).fetchone()["status"] == "invalid"
+
+
+def test_session_cannot_stitch_intervals_and_counts_remaining_places(api):
+    client, db, ids, rid = api
+    db.execute("UPDATE requests SET unit='SESI', quantity=3")
+    _, whole = offer(db, ids, rid, "alice", 4, 10)
+    _, partial = offer(db, ids, rid, "bob", 3, 5)
+    db.execute("UPDATE assets SET unit='sesi'")
+    db.execute("UPDATE slots SET reserved=2 WHERE id=%s", (whole,))
+    db.execute("UPDATE slots SET ends_at=(SELECT starts_at+interval '30 minutes' FROM requests) WHERE id=%s", (partial,))
+    second = db.execute("""INSERT INTO slots(asset_id,starts_at,ends_at,capacity)
+        SELECT asset_id,ends_at,ends_at+interval '30 minutes',3 FROM slots WHERE id=%s RETURNING id""",
+        (partial,)).fetchone()["id"]
+    db.execute("INSERT INTO interests(request_id,user_id,slot_id) VALUES (%s,%s,%s)", (rid, ids["bob"], second))
+    session(client, "bob")
+    assert client.get("/api/v1/opportunities").json()["items"] == []
+    assert [(c["slot_id"], c["capacity"]) for c in eligible_candidates(db, rid, "owner")] == [(whole, 2)]
+    assert proposal(client, rid)["shortage"] == 1
+    db.execute("UPDATE slots SET ends_at=(SELECT ends_at FROM requests) WHERE id=%s", (partial,))
+    db.execute("UPDATE slots SET starts_at=(SELECT ends_at FROM requests), ends_at=ends_at+interval '1 hour' WHERE id=%s",
+               (second,))
+    db.execute("UPDATE slots SET capacity=1 WHERE id=%s", (partial,))
+    plan = proposal(client, rid)
+    assert [(a["slot_id"], a["quantity"]) for a in plan["allocations"]] == [(partial, 1), (whole, 2)]
+    approve(client, plan["id"], "alice", "bob", "owner")
+    response = client.post(f"/api/v1/proposals/{plan['id']}/confirm", headers={**HEADERS, "Idempotency-Key": "session"})
+    assert response.status_code == 200
+    session(client, "alice")
+    task = client.get("/api/v1/orders").json()[0]["tasks"][0]
+    assert client.post(f"/api/v1/tasks/{task['id']}/return", headers=HEADERS).status_code == 409
+    assert db.execute("SELECT reserved FROM slots WHERE id=%s", (whole,)).fetchone()["reserved"] == 4
+
+
+def test_rental_return_requires_assigned_provider_and_fresh_consent(api):
+    client, db, ids, rid = api
+    db.execute("UPDATE requests SET unit='HaRi', quantity=2")
+    _, first = offer(db, ids, rid, "alice", 1, 5)
+    offer(db, ids, rid, "bob", 1, 6)
+    db.execute("UPDATE assets SET unit='hari'")
+    later = db.execute("""INSERT INTO slots(asset_id,starts_at,ends_at,capacity)
+        SELECT asset_id, ends_at, ends_at+interval '3 hours', 1 FROM slots WHERE id=%s RETURNING id""",
+        (first,)).fetchone()["id"]
+    next_id = db.execute("""INSERT INTO requests(owner_id,category,region,specification,unit,quantity,
+        budget_idr,starts_at,ends_at,deadline,splittable,status)
+        SELECT owner_id,category,region,specification,unit,1,budget_idr,starts_at+interval '3 hours',
+               ends_at+interval '3 hours',deadline,splittable,status FROM requests WHERE id=%s RETURNING id""",
+        (rid,)).fetchone()["id"]
+    session(client, "alice")
+    interest = f"/api/v1/requests/{next_id}/interests/{later}"
+    assert client.post(interest, headers=HEADERS).status_code == 201
+    displaced = proposal(client, next_id)
+    approve(client, displaced["id"], "alice", "owner")
+    plan = proposal(client, rid)
+    assert [a["quantity"] for a in plan["allocations"]] == [1, 1]
+    approve(client, plan["id"], "alice", "bob", "owner")
+    headers = {**HEADERS, "Idempotency-Key": "rental"}
+    oid = client.post(f"/api/v1/proposals/{plan['id']}/confirm", headers=headers).json()["order_id"]
+    order = client.get(f"/api/v1/orders/{oid}").json()
+    task = next(t for t in order["tasks"] if t["provider_id"] == ids["alice"])
+    assert task["returned_at"] is None
+    path = f"/api/v1/tasks/{task['id']}"
+    for username in ("owner", "outsider", "bob"):
+        session(client, username)
+        assert client.post(path + "/return", headers=HEADERS).status_code == 403
+    session(client, "alice")
+    assert client.post(path + "/return").status_code == 403
+    assert client.post(path + "/return", headers=HEADERS).status_code == 409
+    assert client.post(path + "/transition", headers=HEADERS, json={"action": "submit"}).status_code == 200
+    session(client, "owner")
+    assert client.post(path + "/transition", headers=HEADERS, json={"action": "accept"}).status_code == 200
+    # Simulate an overdue rental while the next request is still open.
+    db.execute("""UPDATE proposals SET request_snapshot=request_snapshot || jsonb_build_object(
+        'starts_at', now()-interval '2 hours', 'ends_at', now()-interval '1 hour') WHERE id=%s""", (plan["id"],))
+    assert eligible_candidates(db, next_id, "owner") == []
+    session(client, "alice")
+    assert client.get("/api/v1/opportunities").json()["items"] == []
+    assert client.post(interest, headers=HEADERS).status_code == 409
+    returned = client.post(path + "/return", headers=HEADERS)
+    assert returned.status_code == 200
+    own = returned.json()["tasks"]
+    assert len(own) == 1 and own[0]["returned_at"] and own[0]["released"] == 0
+    assert client.post(path + "/return", headers=HEADERS).json()["tasks"] == own
+    assert client.get("/api/v1/orders").json()[0]["tasks"] == own
+    assert client.get("/api/v1/opportunities").json()["items"][0]["slot_id"] == later
+    assert db.execute("SELECT reserved FROM slots WHERE id=%s", (first,)).fetchone()["reserved"] == 0
+    assert eligible_candidates(db, next_id, "owner")[0]["slot_id"] == later
+    session(client, "owner")
+    old = f"/api/v1/proposals/{displaced['id']}"
+    assert client.get(old).json()["status"] == "invalid"
+    assert client.post(old + "/confirm", headers={**HEADERS, "Idempotency-Key": "stale"}).status_code == 409
+    fresh = proposal(client, next_id)
+    assert not fresh["decisions"] and fresh["shortage"] == 0
+
+
+def test_legacy_rental_offers_must_be_repaired_before_matching(api):
+    client, db, ids, rid = api
+    db.execute("UPDATE requests SET unit='hari', quantity=2")
+    asset, slot = offer(db, ids, rid, "alice", 2, 10)
+    db.execute("UPDATE assets SET unit='hari'")
+    session(client, "alice")
+    assert client.get("/api/v1/opportunities").json()["items"] == []
+    assert eligible_candidates(db, rid, "owner") == []
+    current = client.get(f"/api/v1/slots?asset_id={asset}").json()[0]
+    data = {"capacity": 1, "starts_at": current["starts_at"], "ends_at": current["ends_at"]}
+    assert client.patch(f"/api/v1/slots/{slot}", headers=HEADERS, json=data).status_code == 200
+    assert proposal(client, rid)["shortage"] == 1
+    db.execute("UPDATE requests SET ends_at=starts_at+interval '25 hours'")
+    db.execute("UPDATE slots SET ends_at=starts_at+interval '48 hours'")
+    assert eligible_candidates(db, rid, "owner") == []
+
+
+def test_cancelled_rental_stays_blocked_until_provider_records_return(api):
+    client, db, ids, rid = api
+    db.execute("UPDATE requests SET unit='hari', quantity=1")
+    asset, slot = offer(db, ids, rid, "alice", 1, 10)
+    db.execute("UPDATE assets SET unit='hari'")
+    plan = proposal(client, rid)
+    approve(client, plan["id"], "alice", "owner")
+    response = client.post(f"/api/v1/proposals/{plan['id']}/confirm", headers={**HEADERS, "Idempotency-Key": "cancel"})
+    assert response.status_code == 200
+    task = client.get("/api/v1/orders").json()[0]["tasks"][0]
+    path = f"/api/v1/tasks/{task['id']}"
+    incident = client.post(path + "/incidents", headers=HEADERS,
+                           json={"description": "Tidak jadi", "completed_quantity": 0, "resolution": "Batalkan"}).json()
+    case = f"/api/v1/incidents/{incident['id']}"
+    for actor in ("alice", "owner"):
+        session(client, actor)
+        assert client.post(case + "/approve", headers=HEADERS).status_code == 200
+    resolved = client.post(case + "/resolve", headers=HEADERS).json()["tasks"][0]
+    assert resolved["status"] == "cancelled" and resolved["released"] == 1 and not resolved["returned_at"]
+    session(client, "alice")
+    changes = {"starts_at": "2030-01-01T03:00:00Z", "ends_at": "2030-01-01T04:00:00Z", "capacity": 1}
+    assert client.patch(f"/api/v1/slots/{slot}", headers=HEADERS, json=changes).status_code == 409
+    assert client.get(f"/api/v1/slots?asset_id={asset}").json()[0]["reserved"] == 0
+    # A new request with exactly the cancelled slot's terms still cannot use it.
+    data = {k: plan[k] for k in ("category", "region", "specification", "unit", "quantity", "budget_idr",
+                                "starts_at", "ends_at", "deadline", "splittable")}
+    session(client, "owner")
+    another = client.post("/api/v1/requests", headers=HEADERS, json=data).json()["id"]
+    assert client.post(f"/api/v1/requests/{another}/publish", headers=HEADERS).status_code == 200
+    session(client, "alice")
+    assert client.get("/api/v1/opportunities").json()["items"] == []
+    returned = client.post(path + "/return", headers=HEADERS)
+    assert returned.status_code == 200 and returned.json()["tasks"][0]["returned_at"]
+    assert client.get("/api/v1/opportunities").json()["items"][0]["id"] == another
+
+
+def test_return_and_incident_do_not_release_the_same_capacity_twice(api):
+    client, db, ids, rid = api
+    db.execute("UPDATE requests SET unit='hari', quantity=1")
+    _, slot = offer(db, ids, rid, "alice", 1, 10)
+    db.execute("UPDATE assets SET unit='hari'")
+    plan = proposal(client, rid)
+    approve(client, plan["id"], "alice", "owner")
+    assert client.post(f"/api/v1/proposals/{plan['id']}/confirm",
+                       headers={**HEADERS, "Idempotency-Key": "held"}).status_code == 200
+    db.execute("""UPDATE proposals SET request_snapshot=request_snapshot || jsonb_build_object(
+        'starts_at', now()-interval '1 hour') WHERE id=%s""", (plan["id"],))
+    session(client, "alice")
+    task = client.get("/api/v1/orders").json()[0]["tasks"][0]
+    path = f"/api/v1/tasks/{task['id']}"
+    data = {"description": "Terlambat", "completed_quantity": 1, "resolution": "Terima"}
+    iid = client.post(path + "/incidents", headers=HEADERS, json=data).json()["id"]
+    assert client.post(path + "/return", headers=HEADERS).status_code == 409
+    for actor in ("alice", "owner"):
+        session(client, actor)
+        assert client.post(f"/api/v1/incidents/{iid}/approve", headers=HEADERS).status_code == 200
+    assert client.post(f"/api/v1/incidents/{iid}/resolve", headers=HEADERS).status_code == 200
+    session(client, "alice")
+    recorded = client.post(path + "/return", headers=HEADERS).json()["tasks"][0]
+    assert recorded["returned_at"] and recorded["status"] == "submitted"
+    db.execute("UPDATE slots SET reserved=1 WHERE id=%s", (slot,))
+    assert client.post(path + "/return", headers=HEADERS).json()["tasks"][0] == recorded
+    assert client.post(path + "/incidents", headers=HEADERS, json={**data, "completed_quantity": 0}).status_code == 409
+    assert db.execute("SELECT reserved FROM slots WHERE id=%s", (slot,)).fetchone()["reserved"] == 1
 
 
 def test_concurrent_idempotency_returns_same_order(concurrent_api):

@@ -12,7 +12,6 @@ import agent_api
 import planning
 from main import User, current_user, database
 
-
 HEADERS = {"Origin": "https://testserver", "X-Requested-With": "XMLHttpRequest"}
 
 
@@ -113,15 +112,16 @@ def test_router_analysis_uses_interested_capacity(client, router_transport, monk
     db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published", unit="kotak",
                   budget_idr=6900000, quantity=quantity, splittable=split)
     offers = [
-        dict(slot_id=1, provider_id=1, profile_id=1, capacity=180, rate_idr=22000),
-        dict(slot_id=2, provider_id=2, profile_id=2, capacity=120, rate_idr=23000),
+        {"slot_id": 1, "provider_id": 1, "profile_id": 1, "capacity": 180, "rate_idr": 22000},
+        {"slot_id": 2, "provider_id": 2, "profile_id": 2, "capacity": 120, "rate_idr": 23000},
     ]
     monkeypatch.setattr(planning, "eligible_candidates", lambda *args: offers)
     sent, replies = router_transport
-    replies.append({"finish_reason": "stop", "message": {"content": '{"missing":[],"advice":"review"}'}})
+    replies.extend([search_call(), chat_reply(missing=[], advice="review")])
     result = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
     assert result["status"] == "ok" and result["candidates"] == offers
-    assert json.loads(sent[0]["messages"][-1]["content"]) == {"count": 2, "missing": []}
+    assert result["action"] == "review"
+    assert json.loads(sent[1]["messages"][-1]["content"]) == {"count": 2, "alternative": False}
     assert expected in result["explanation"]
 
 
@@ -312,9 +312,10 @@ def test_chat_withholds_unapproved_output(client, router_transport, review, stat
     assert not result.json().get("context")
 
 
-def search_call(name="search_candidates", arguments="{}"):
-    call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": arguments}}
-    return {"finish_reason": "tool_calls", "message": {"tool_calls": [call]}}
+def search_call(name="search_candidates", arguments="{}", *, count=1):
+    calls = [{"id": f"call_{i+1}", "type": "function", "function": {"name": name, "arguments": arguments}}
+             for i in range(count)]
+    return {"finish_reason": "tool_calls", "message": {"tool_calls": calls}}
 
 
 def test_unknown_region_never_sends_a_key(client, router_transport, monkeypatch):
@@ -330,8 +331,8 @@ def test_unknown_region_never_sends_a_key(client, router_transport, monkeypatch)
 def test_negotiated_analysis_uses_active_prices_without_sending_notes(client, router_transport, monkeypatch):
     http, db = client
     db.row.update(status="published", offer_id=9, owner_id=5)
-    plan = dict(id=9, status="active", total_idr=6880000, savings_idr=120000, budget_idr=6900000,
-                shortage=0, can_confirm=False, allocations=[{"note": "private-note"}])
+    plan = {"id": 9, "status": "active", "total_idr": 6880000, "savings_idr": 120000, "budget_idr": 6900000,
+                "shortage": 0, "can_confirm": False, "allocations": [{"note": "private-note"}]}
     monkeypatch.setattr(agent_api, "proposal_view", lambda *args: plan)
     sent, replies = router_transport
     replies.extend([chat_reply(focus="price"), chat_reply(focus="capacity"), 401])
@@ -339,6 +340,7 @@ def test_negotiated_analysis_uses_active_prices_without_sending_notes(client, ro
     response = http.post("/api/v1/agent/turn", headers=HEADERS, json=body).json()
     assert all(part in response["explanation"] for part in ["Rp7.000.000", "Rp6.880.000", "Rp120.000", "Rp20.000"])
     assert "private-note" not in str(sent) and response["proposal_id"] == 9
+    assert response["action"] == "compare_prices" and response["steps"] == [] and "tools" not in sent[0]
     assert json.loads(sent[0]["messages"][1]["content"])["new_total"] == 6880000
     plan.update(shortage=12, unit="kotak", budget_idr=6700000)
     body["proposal_id"] = 9
@@ -360,6 +362,7 @@ def test_router_accepts_deepseek_json_and_ignores_other_keys(client, router_tran
     assert body["status"] == "ok" and len(sent) == 1
     assert body["questions"][:2] == [agent_api.QUESTIONS["deadline"], agent_api.QUESTIONS["region"]]
     assert sent[0]["model"] == "cbai/deepseek-v4.1-flash" and "tool_choice" not in sent[0]
+    assert body["action"] == "clarify" and body["steps"] == [] and "tools" not in sent[0]
 
 
 def test_router_sends_only_missing_names_and_counts(client, router_transport, monkeypatch, caplog):
@@ -367,19 +370,168 @@ def test_router_sends_only_missing_names_and_counts(client, router_transport, mo
     db.row.update(dict.fromkeys(agent_api.FIELDS, "private-specification"), status="published",
                   quantity=10, budget_idr=5200, unit="box", splittable=False)
     candidate = {"slot_id": 5, "provider_id": 6, "profile_id": 7, "capacity": 10, "rate_idr": 500}
-    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [{**candidate, "contact": "private-contact"}])
     sent, replies = router_transport
-    replies.extend([429, {"finish_reason": "stop", "message": {
-        "content": '{"missing":["unit"],"advice":"no_candidates"}'}}])
+    calls = []
+
+    def eligible(database, request_id, username):
+        calls.append((database, request_id, username, len(sent)))
+        return [{**candidate, "contact": "private-contact"}]
+
+    monkeypatch.setattr(planning, "eligible_candidates", eligible)
+    search = search_call()
+    search["message"].update(reasoning_content="private-thought", content="private-prose")
+    replies.extend([429, search, chat_reply(missing=["unit"], advice="review")])
     with caplog.at_level(logging.INFO):
         response = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS)
     body = response.json()
     assert body["status"] == "ok" and body["candidates"] == [candidate]
     assert body["questions"] == [] and "Sisa anggaran Rp200." in body["explanation"]
-    assert len(sent) == 2
-    assert json.loads(sent[-1]["messages"][-1]["content"]) == {"missing": [], "count": 1}
+    assert calls == [(db, 7, "owner", 2)] and len(sent) == 3
+    assert sent[0] == sent[1] and sent[0]["tool_choice"] == "required"
+    tool, = sent[0]["tools"]
+    assert tool["type"] == "function" and tool["function"]["name"] == "search_candidates"
+    schema = tool["function"]["parameters"]
+    assert set(schema["properties"]) == {"alternative"} and schema["additionalProperties"] is False
+    assert json.loads(sent[0]["messages"][-1]["content"]) == {"missing": []}
+    assert "tools" not in sent[-1] and "tool_choice" not in sent[-1]
+    assistant, result = sent[-1]["messages"][-2:]
+    assert assistant == {"role": "assistant", "tool_calls": search["message"]["tool_calls"]}
+    assert result["role"] == "tool" and result["tool_call_id"] == "call_1"
+    assert json.loads(result["content"]) == {"count": 1, "alternative": False}
+    assert f'operation={body["operation_id"]} tool=search_candidates' in caplog.text
+    step, = body["steps"]
+    assert step["duration_ms"] >= 0
+    assert step == {"tool": "search_candidates", "alternative": False, "duration_ms": step["duration_ms"],
+                    "result": "ok"}
+    assert all(value not in json.dumps(sent) for value in ("rate_idr", "slot_id", "provider_id", "5200"))
     for text in (json.dumps(sent), caplog.text, response.text):
         assert "private-" not in text and "local-secret" not in text and "owner" not in text
+
+
+def test_router_batch_uses_correlated_results_without_changing_cheapest_allocation(client, router_transport, monkeypatch):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published", quantity=5,
+                  budget_idr=500, unit="box", splittable=True)
+    offers = [{"slot_id": 1, "provider_id": 1, "profile_id": 1, "capacity": 5, "rate_idr": 100},
+              {"slot_id": 2, "provider_id": 2, "profile_id": 2, "capacity": 10, "rate_idr": 200}]
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: offers)
+    sent, replies = router_transport
+    batch = search_call(count=2)
+    batch["message"]["tool_calls"][1]["function"]["arguments"] = '{"alternative":true}'
+    replies.extend([batch, chat_reply(missing=[], advice="review")])
+    body = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert body["status"] == "ok" and body["candidates"] == offers[::-1]
+    assert "Sisa anggaran Rp0." in body["explanation"]
+    assert [step["alternative"] for step in body["steps"]] == [False, True]
+    assert [(item["tool_call_id"], json.loads(item["content"])) for item in sent[1]["messages"][-2:]] == [
+        ("call_1", {"count": 2, "alternative": False}), ("call_2", {"count": 2, "alternative": True})]
+
+
+@pytest.mark.parametrize("reply", [
+    chat_reply(missing=[], advice="review"), search_call("confirm"), search_call(arguments='{"request_id":7}'),
+    search_call(arguments='{"alternative":1}'), search_call(arguments='{"alternative":"true"}'),
+    search_call(arguments='{"alternative":null}'), search_call(arguments=[]), search_call(arguments="[]"),
+    search_call(arguments="{"), search_call(count=0), search_call(count=9),
+    search_call(arguments='{"alternative":true}', count=3),
+])
+def test_router_invalid_or_missing_search_never_queries_planning(client, router_transport, monkeypatch, reply):
+    http, db = client
+    db.row["status"] = "published"
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: pytest.fail("Unauthorized search"))
+    sent, replies = router_transport
+    replies.append(reply)
+    body = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert len(sent) == 1 and body["status"] == "unavailable" and body["can_retry"]
+    assert body["steps"] == [] and body["candidates"] == [] and body["action"] == "retry"
+
+
+@pytest.mark.parametrize("invalid", [
+    {"id": "call_1"}, {"id": ""}, {"id": "unsafe\nid"}, {"id": 3}, {"type": "other"},
+    {"function": {"name": "approve", "arguments": "{}"}},
+])
+def test_router_does_not_execute_partial_invalid_batch(client, router_transport, monkeypatch, invalid):
+    http, db = client
+    db.row["status"] = "published"
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: pytest.fail("Partial search"))
+    _, replies = router_transport
+    batch = search_call(count=2)
+    batch["message"]["tool_calls"][1].update(invalid)
+    replies.append(batch)
+    body = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert body["status"] == "unavailable" and body["steps"] == []
+
+
+@pytest.mark.parametrize("final", [
+    401, search_call(), chat_reply(missing=[], advice="review", total_idr=123456),
+    chat_reply(missing=[], advice="no_candidates"),
+    {"finish_reason": "length", "message": {"content": '{"missing":[],"advice":"review"}'}},
+])
+def test_router_bad_final_response_never_exposes_stale_candidates(client, router_transport, monkeypatch, final):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published", quantity=1,
+                  budget_idr=20, unit="box", splittable=True)
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [
+        {"slot_id": 10, "provider_id": 11, "profile_id": 12, "capacity": 1, "rate_idr": 20}])
+    sent, replies = router_transport
+    replies.extend([search_call(), final])
+    response = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS)
+    body = response.json()
+    assert len(sent) == 2 and body["status"] == "unavailable" and body["can_retry"]
+    assert body["steps"][0]["result"] == "ok" and body["candidates"] == [] and "123456" not in response.text
+
+
+def test_router_retry_retains_tool_limits_and_reports_actual_searches(client, router_transport, monkeypatch):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published")
+    sent, replies = router_transport
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [])
+    replies.extend([search_call(arguments='{"alternative":true}', count=2), 503,
+                    search_call(arguments='{"alternative":true}')])
+    body = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert len(sent) == 3 and body["status"] == "unavailable" and body["can_retry"]
+    assert [step["result"] for step in body["steps"]] == ["ok", "ok"]
+
+
+def test_router_tool_failure_and_empty_search_are_distinct(client, router_transport, monkeypatch, caplog):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published")
+    sent, replies = router_transport
+
+    def fail(*args):
+        raise ValueError("private-contact")
+
+    monkeypatch.setattr(planning, "eligible_candidates", fail)
+    replies.append(search_call())
+    with caplog.at_level(logging.INFO):
+        response = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS)
+    failed = response.json()
+    assert len(sent) == 1 and failed["status"] == "unavailable" and failed["steps"][0]["result"] == "error"
+    assert "private-contact" not in caplog.text + response.text
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [])
+    replies.extend([search_call(), chat_reply(missing=[], advice="no_candidates")])
+    empty = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert empty["operation_id"] != failed["operation_id"]
+    assert empty["status"] == "ok" and empty["action"] == "no_candidates"
+    assert empty["explanation"] == agent_api.ADVICE["no_candidates"] and empty["steps"][0]["result"] == "ok"
+
+
+def test_tokenhub_published_search_stays_local(client, router_transport, monkeypatch):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published")
+    monkeypatch.setenv("PELUANG_ASSISTANT", "tokenhub")
+    monkeypatch.setenv("TOKENHUB_API_KEY", "test-tokenhub")
+    monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [])
+    sent = []
+
+    async def handle(transport, request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [chat_reply(missing=[], advice="no_candidates")]})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    body = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert len(sent) == 1 and "tools" not in sent[0] and body["status"] == "ok"
+    assert json.loads(sent[0]["messages"][-1]["content"]) == {"missing": [], "count": 0}
+    assert body["steps"][0]["result"] == "ok"
 
 
 @pytest.mark.parametrize("reply", [401, 302, search_call("approve"), search_call(arguments='{"user_id":3}'),

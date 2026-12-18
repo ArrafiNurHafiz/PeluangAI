@@ -4,8 +4,9 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from main import CurrentUser, DB, csrf
+from main import DB, CurrentUser, csrf
 from profiles import Rate
+from requests_api import AVAILABLE, MATCH_TERMS
 
 router = APIRouter(prefix="/api/v1", tags=["planning"])
 
@@ -64,7 +65,7 @@ def owner_request(db, request_id: int, uid: int, lock: bool = False):
 
 # Validate a signed allocation against its own offer, not a later, cheaper bid
 # on the same shared slot. Only new plans and agent searches rank the offers.
-ELIGIBLE_OFFERS = """
+ELIGIBLE_OFFERS = f"""
         SELECT r.id AS request_id, s.id AS slot_id, s.asset_id, p.user_id AS provider_id,
                p.id AS profile_id, s.capacity - s.reserved AS capacity,
                p.rate_idr, s.starts_at AS slot_start, s.ends_at AS slot_end,
@@ -75,21 +76,17 @@ ELIGIBLE_OFFERS = """
         JOIN assets a ON a.id = s.asset_id
         JOIN asset_access aa ON aa.asset_id = s.asset_id AND aa.user_id = i.user_id
         JOIN profiles p ON p.asset_id = s.asset_id AND p.user_id = i.user_id
-        WHERE r.status = 'published'
-          AND lower(p.category) = lower(r.category) AND lower(p.region) = lower(r.region)
-          AND lower(p.specification) = lower(r.specification) AND lower(a.unit) = lower(r.unit)
-          AND p.rate_idr IS NOT NULL AND s.starts_at <= r.starts_at
-          AND s.ends_at >= r.ends_at AND s.reserved < s.capacity
+        WHERE {MATCH_TERMS} AND {AVAILABLE}
 """
 
 
 def candidates(db, request_id: int):
     return db.execute(f"""
         SELECT * FROM (
-            SELECT DISTINCT ON (slot_id) * FROM (
+            SELECT DISTINCT ON (asset_id) * FROM (
                 {ELIGIBLE_OFFERS} AND r.id = %s AND r.deadline > clock_timestamp()
             ) offers
-            ORDER BY slot_id, rate_idr, provider_id, profile_id
+            ORDER BY asset_id, rate_idr, slot_id, provider_id, profile_id
         ) ranked ORDER BY rate_idr, slot_id
     """, (request_id,)).fetchall()
 
@@ -389,12 +386,14 @@ def confirm_proposal(proposal_id: int, user: CurrentUser, db: DB,
         UPDATE proposals SET status='invalid' WHERE id IN (
             SELECT p.id FROM proposals p WHERE p.status='active' AND EXISTS (
                 SELECT 1 FROM proposal_allocations a
-                JOIN reservations r ON r.slot_id=a.slot_id AND r.order_id=%s
+                JOIN proposal_allocations booked ON booked.asset_id=a.asset_id AND booked.proposal_id=%s
                 JOIN slots s ON s.id=a.slot_id
-                WHERE a.proposal_id=p.id AND s.capacity-s.reserved < a.quantity
+                WHERE a.proposal_id=p.id AND (
+                    %s OR (a.slot_id=booked.slot_id AND s.capacity-s.reserved < a.quantity)
+                )
             ) ORDER BY p.id FOR UPDATE
         )
-    """, (order["id"],))
+    """, (proposal_id, request["unit"].lower() == "hari"))
     db.execute("UPDATE requests SET status='confirmed' WHERE id=%s", (request["id"],))
     return {"order_id": order["id"]}
 
@@ -407,7 +406,7 @@ def _orders(db, uid: int, order_id: int | None = None):
                jsonb_agg(jsonb_build_object(
                    'id', t.id, 'provider_id', t.provider_id, 'quantity', t.quantity,
                    'status', t.status, 'slot_id', r.slot_id, 'released', r.released,
-                   'original_quantity', r.quantity,
+                   'original_quantity', r.quantity, 'returned_at', r.returned_at,
                    'has_open_incident', EXISTS (
                        SELECT 1 FROM incidents i WHERE i.task_id=t.id AND i.status='open'
                    )
@@ -476,6 +475,38 @@ def transition_task(task_id: int, payload: TaskUpdate, user: CurrentUser, db: DB
     return order_view(db, order["id"], uid)
 
 
+def _release_capacity(db, slot_id, quantity):
+    db.execute("SELECT a.id FROM assets a JOIN slots s ON s.asset_id=a.id WHERE s.id=%s FOR UPDATE OF a", (slot_id,))
+    slot = db.execute("UPDATE slots SET reserved=reserved-%s WHERE id=%s AND reserved >= %s RETURNING id",
+                      (quantity, slot_id, quantity)).fetchone()
+    if not slot:
+        fail(409, "Reservation cannot be released")
+
+
+@router.post("/tasks/{task_id}/return", dependencies=[Depends(csrf)])
+def record_return(task_id: int, user: CurrentUser, db: DB) -> dict:
+    uid = user_id(db, user.username)
+    order, task = locked_task(db, task_id)
+    if uid != task["provider_id"]:
+        fail(403, "Only the assigned provider may record a return")
+    rental = db.execute("""
+        SELECT r.id, r.slot_id, r.quantity - r.released AS held, r.returned_at,
+               (p.request_snapshot->>'starts_at')::timestamptz <= clock_timestamp() AS started
+        FROM reservations r JOIN orders o ON o.id=r.order_id JOIN proposals p ON p.id=o.proposal_id
+        WHERE r.id=%s AND lower(p.request_snapshot->>'unit')='hari' FOR UPDATE OF r
+    """, (task["reservation_id"],)).fetchone()
+    if not rental:
+        fail(409, "Task is not a rental")
+    if rental["returned_at"] is None:
+        if not rental["started"] and task["status"] != "cancelled":
+            fail(409, "Rental has not started")
+        if db.execute("SELECT 1 FROM incidents WHERE task_id=%s AND status='open'", (task_id,)).fetchone():
+            fail(409, "Resolve the open incident first")
+        _release_capacity(db, rental["slot_id"], rental["held"])
+        db.execute("UPDATE reservations SET returned_at=clock_timestamp() WHERE id=%s", (rental["id"],))
+    return order_view(db, order["id"], uid)
+
+
 @router.post("/tasks/{task_id}/incidents", dependencies=[Depends(csrf)], status_code=201)
 def create_incident(task_id: int, payload: IncidentInput, user: CurrentUser, db: DB):
     uid = user_id(db, user.username)
@@ -484,6 +515,9 @@ def create_incident(task_id: int, payload: IncidentInput, user: CurrentUser, db:
         fail(403, "Not a task participant")
     if task["status"] in ("accepted", "cancelled") or payload.completed_quantity > task["quantity"]:
         fail(409, "Incident cannot change this task")
+    if db.execute("SELECT 1 FROM reservations WHERE id=%s AND returned_at IS NOT NULL",
+                  (task["reservation_id"],)).fetchone():
+        fail(409, "Rental already returned")
     if db.execute("SELECT 1 FROM incidents WHERE task_id=%s AND status='open'", (task_id,)).fetchone():
         fail(409, "Task already has an open incident")
     incident = db.execute("INSERT INTO incidents(task_id,created_by,description,completed_quantity,resolution,status) VALUES (%s,%s,%s,%s,%s,'open') RETURNING *", (task_id, uid, payload.description, payload.completed_quantity, payload.resolution)).fetchone()
@@ -539,10 +573,7 @@ def resolve_incident(incident_id: int, user: CurrentUser, db: DB):
         fail(409, "Both participants must approve the resolution")
     reservation = db.execute("SELECT * FROM reservations WHERE id=%s FOR UPDATE", (task["reservation_id"],)).fetchone()
     released = task["quantity"] - incident["completed_quantity"]
-    db.execute("SELECT a.id FROM assets a JOIN slots s ON s.asset_id=a.id WHERE s.id=%s FOR UPDATE OF a", (reservation["slot_id"],))
-    slot = db.execute("UPDATE slots SET reserved=reserved-%s WHERE id=%s AND reserved >= %s RETURNING id", (released, reservation["slot_id"], released)).fetchone()
-    if not slot:
-        fail(409, "Reservation cannot be released")
+    _release_capacity(db, reservation["slot_id"], released)
     db.execute("UPDATE reservations SET released=released+%s WHERE id=%s", (released, reservation["id"]))
     # Completed work remains available for the requester to accept; zero work is cancelled.
     state = 'submitted' if incident["completed_quantity"] else 'cancelled'

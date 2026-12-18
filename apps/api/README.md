@@ -2,7 +2,9 @@
 
 API menyediakan autentikasi, aset bersama, profil, slot, kebutuhan, minat, usulan, persetujuan, konfirmasi, tugas, insiden dan asisten AI. Jalur operasional dan integrasi eksternal memerlukan pengujian serta konfigurasi sebelum digunakan. `allocation.py` adalah kalkulasi mandiri; konfirmasi menggunakan aturan transaksi pada `planning.py`.
 
-## Instalasi persisten yang direkomendasikan
+Untuk hosting Vercel gunakan [panduan cabang Android](../../README.md#hosting-di-vercel) dan database eksternal. Instalasi lokal di bawah hanya untuk pengembangan atau jaringan privat.
+
+## Instalasi persisten lokal
 
 Dari akar proyek di Linux, gunakan Bash, OpenSSL, `uv` atau Python 3.11+ dengan venv dan pip, serta Podman (atau ekspor `CONTAINER_ENGINE=docker`).
 
@@ -26,12 +28,19 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 export DATABASE_URL='postgresql://peluang@127.0.0.1:5432/peluang'
 export PUBLIC_ORIGIN='http://127.0.0.1:8000'
-psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 -f ../../db/001_auth_assets.sql -f ../../db/002_profiles.sql -f ../../db/003_requests.sql -f ../../db/004_planning.sql -f ../../db/005_price_offers.sql
+psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 \
+  -f ../../db/001_auth_assets.sql -f ../../db/002_profiles.sql -f ../../db/003_requests.sql \
+  -f ../../db/004_planning.sql -f ../../db/005_price_offers.sql \
+  -f ../../db/006_rental_returns.sql -f ../../db/007_login_limits.sql
 .venv/bin/python provision_user.py --bootstrap
 .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 
 Ganti konfigurasi dengan milik sendiri melalui pengelola rahasia. Buat database dan role terpisah dengan hak minimum; migrasi sekali saja pada database kosong. Bootstrap meminta username dan password lewat terminal dan hanya berhasil jika tabel pengguna masih kosong. Untuk akun tambahan, operator tepercaya dapat menjalankan `.venv/bin/python provision_user.py`; tambahkan `--admin` hanya untuk administrator. Sandi 12–1024 karakter disimpan dengan Argon2. Belum ada pemulihan sandi mandiri jika lupa.
+
+Untuk database yang sudah dimigrasikan hingga `005`, cadangkan lalu jalankan hanya dua `-f` terakhir dalam satu transaksi. Jangan ulangi bootstrap. Role runtime perlu `SELECT`, `INSERT`, `UPDATE` pada tabel aplikasi, `USAGE` pada sequence, serta `DELETE` pada `sessions`, `login_limits`, `asset_access` dan `interests`. Pastikan hak pembaruan `reservations` mencakup `returned_at`.
+
+Migrasi `006` membatalkan usulan sewa `hari` yang masih aktif. Buat usulan baru dan minta persetujuan ulang. Pesanan lama tidak otomatis dianggap kembali: catat pengembalian aktual dan koreksi slot sewa lama berkapasitas lebih dari satu sebelum dipakai kembali.
 
 ## Menjalankan versi privat di Linux
 
@@ -54,7 +63,7 @@ Gunakan `pg_dump` dan `pg_restore` dengan versi mayor yang sama dengan PostgreSQ
 
 ```sh
 umask 077
-pg_dump -Fc --no-owner --no-acl --exclude-table-data=public.sessions -f "${BACKUP_FILE:?}" "${DATABASE_URL:?}"
+pg_dump -Fc --no-owner --no-acl --exclude-table-data=public.sessions --exclude-table-data=public.login_limits -f "${BACKUP_FILE:?}" "${DATABASE_URL:?}"
 pg_restore --single-transaction --no-owner --no-acl -d "${RESTORE_URL:?}" "$BACKUP_FILE"
 psql "$RESTORE_URL" -X -c 'SELECT status, count(*) FROM orders GROUP BY status; SELECT count(*) FROM sessions;'
 ```
@@ -73,19 +82,27 @@ Keputusan usulan melalui `POST /api/v1/proposals/{id}/decision` memerlukan `appr
 
 `GET /assets` hanya menampilkan aset yang diberikan kepada akun, kecuali administrator. `GET /proposals` memberi `is_owner` dan `can_confirm` saat dibaca; konfirmasi selalu memvalidasi ulang. `GET /orders` menyertakan versi, spesifikasi, wilayah, jadwal dan satuan saat konfirmasi. Penyedia hanya melihat tugasnya. Setiap tugas menunjukkan jumlah semula, kuota yang dilepas dan apakah ada insiden aktif.
 
+API membatasi login hingga 10 percobaan per sumber IP selama 60 detik termasuk login berhasil. Saat menerima 429, tunggu sesuai `Retry-After` (detik). Penghitung PostgreSQL menyimpan hash sumber; pengguna di balik NAT dapat berbagi batas. Di Vercel, IP berasal dari [header platform](https://vercel.com/docs/headers/request-headers#x-vercel-forwarded-for). Kegagalan koneksi database memberi 503; muat ulang status sebelum mengulangi operasi yang mengubah data.
+
+Untuk jasa, satuan `sesi` membutuhkan slot yang mencakup seluruh interval. Untuk sewa, gunakan satuan `hari`, maksimal 24 jam, satu aset fisik per unit kapasitas. Selama aset belum dikembalikan, slot lain pada aset itu tidak dapat digunakan. Penyedia terkait memanggil `POST /tasks/{task_id}/return` tanpa isi setelah menerima pengembalian. Baca `tasks[].returned_at` pada pesanan; penerimaan pekerjaan bukan bukti pengembalian.
+
+Selesaikan insiden sebelum mencatat pengembalian. Pengembalian sebelum waktu mulai ditolak kecuali tugas sudah dibatalkan. Mengulang panggilan tidak mengubah waktu pengembalian. Jika menyatakan minat pada slot yang kini penuh atau tertahan, tangani 409 dengan memuat ulang peluang; 403 berarti tidak berhak atau tidak cocok.
+
 ## Pengujian
 
-Siapkan database PostgreSQL **uji terisolasi**, set `TEST_DATABASE_URL`, lalu jalankan `.venv/bin/pytest -q`. Jangan gunakan database aplikasi. Pengujian tidak membuktikan keamanan TLS, reverse proxy, rate limiting atau kesiapan produksi.
+Siapkan database PostgreSQL **uji terisolasi**, set `TEST_DATABASE_URL`, lalu jalankan `.venv/bin/python -m pytest -q`. Jangan gunakan database aplikasi. `test_android_flow.py` memakai enam sesi melalui FastAPI dan PostgreSQL asli; hanya respons model eksternal yang disimulasikan. Uji lokal tidak membuktikan TLS, reverse proxy, akses ke VPS atau kesiapan deployment.
 
 ## Asisten AI
 
-Jalankan 9Router di `127.0.0.1:20128`. Pada `apps/api/.env`, pilih `PELUANG_ASSISTANT=9router`, isi `NINEROUTER_API_KEY` dengan token 9Router dan gunakan `NINEROUTER_MODEL=cbai/deepseek-v4.1-flash`. Variabel proses mengalahkan nilai di berkas. Berkas dibaca per permintaan; jangan kirim kunci ke Android.
+Pada lingkungan Vercel atau `apps/api/.env` lokal, pilih `PELUANG_ASSISTANT=9router`, isi `NINEROUTER_API_KEY` dengan token 9Router dan gunakan `NINEROUTER_MODEL=cbai/deepseek-v4.1-flash`. Variabel proses mengalahkan nilai di berkas. Jangan kirim kunci ke Android.
 
 Untuk 9Router di server lain, isi `NINEROUTER_ORIGIN` dengan origin HTTPS tepercaya tanpa path atau garis miring akhir. Token dikirim ke `/v1/chat/completions` pada origin tersebut. Jangan buka panel admin 9Router ke internet.
 
+**Pratinjau kebutuhan**: `POST /api/v1/agent/extract` menerima `{"message":"Butuh 300 kotak makanan halal di Bandung. Anggaran Rp3 juta. Boleh dibagi."}` (1–1.000 karakter). Pesan dikirim ke model; jangan cantumkan kontak atau rahasia. Tampilkan `draft`, `missing` dan `questions` untuk diperiksa. Informasi yang meragukan tetap `null`. Gunakan tanggal lengkap dan jam WIB, misalnya `12 Januari 2030 pukul 08.00–10.00 WIB`; waktu dikembalikan dalam UTC. Hanya kirim isi `draft` yang sudah diperiksa ke `POST /requests`. `refused` berarti masukan ditolak, `unavailable` berarti proses gagal dan dapat dicoba ulang. Tidak ada penyimpanan atau publikasi otomatis.
+
 **Tanya asisten**: `POST /api/v1/agent/chat` menerima `message` (1–1.000 karakter) dan `context` opsional dari balasan `ok` terakhir. Pesan dan hingga empat pasang tanya jawab diteruskan ke DeepSeek melalui 9Router. Jangan sertakan data pribadi. Server memeriksa topik dan jawaban tanpa mengakses pesanan. `refused` dan `unavailable` tidak mengganti konteks. Riwayat tidak disimpan dalam basis data. Konteks terikat pada sesi. Untuk banyak proses, atur `PELUANG_CONTEXT_KEY` yang sama di lingkungan proses, bukan di APK. Tanpa kunci ini konteks berakhir saat proses berganti. Rotasi kunci mengharuskan percakapan baru. Mode ini hanya aktif dengan 9Router.
 
-Untuk analisis kebutuhan, simpan draf terlebih dahulu. Server memeriksa kepemilikan dan mencari kandidat yang benar-benar berminat. 9Router menerima nama kolom yang belum lengkap dan jumlah kandidat melalui Chat Completions. Server memvalidasi JSON model, memakai prioritas pertanyaannya dan menghitung kapasitas, biaya serta selisih dari penawaran tersimpan.
+Untuk analisis kebutuhan yang sudah disimpan, kirim `POST /agent/turn` dengan `request_id`. Server memeriksa pemilik. Untuk permintaan terbit, model harus memanggil `search_candidates` melalui Chat Completions (`tool_choice: required`). Alat dibatasi ke permintaan tersebut dan mengirimkan ringkasan jumlah kandidat, bukan identitas atau tarif, ke model. `operation_id` menghubungkan hasil dengan log, `steps` mencatat panggilan nyata dan `action` menunjukkan tindak lanjut. Server menghitung kapasitas, biaya dan selisih dari penawaran tersimpan. Jika VPS tidak mendukung pemanggilan alat, analisis tidak tersedia; transaksi manual tetap dapat digunakan.
 
 Jika ada harga khusus aktif, analisis membandingkan versi itu, bukan menghitung ulang dari profil. 9Router menerima total awal dan baru, anggaran, kekurangan jumlah dan status kelayakan konfirmasi, tanpa identitas atau catatan. AI menentukan hal yang perlu ditinjau lebih dulu; server menampilkan angka dari versi tersimpan. Penawaran dan persetujuan tetap berfungsi tanpa AI.
 
