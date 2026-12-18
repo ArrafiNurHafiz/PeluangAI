@@ -40,6 +40,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.delenv("NINEROUTER_API_KEY", raising=False)
     monkeypatch.delenv("NINEROUTER_MODEL", raising=False)
     monkeypatch.delenv("NINEROUTER_ORIGIN", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
     row = dict.fromkeys(agent_api.FIELDS)
     row.update({"status": "draft", "splittable": False})
     db = Database(row)
@@ -212,12 +213,13 @@ def chat_reply(**fields):
 
 
 @pytest.mark.parametrize("origin", [
-    "https://router.example.org", "http://router.example.org", "https://user@router.example.org",
+    "https://router.example.org", "", "http://router.example.org", "https://user@router.example.org",
     "https://router.example.org/api", "https://router.example.org?debug=1",
     "https://router.example.org:99999", "https://router.example.org:0",
 ])
 def test_hosted_router_sends_credentials_only_to_https_origin(client, monkeypatch, origin):
     http, _ = client
+    monkeypatch.setenv("VERCEL_ENV", "production")
     monkeypatch.setenv("NINEROUTER_ORIGIN", origin)
     monkeypatch.setenv("NINEROUTER_API_KEY", "test-key")
     sent = []

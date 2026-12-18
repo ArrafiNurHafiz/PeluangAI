@@ -76,13 +76,12 @@ case $command in
     fi
     echo 'Jalankan ./peluang start untuk menjalankan API lokal.'
     ;;
-  start|private|tunnel)
+  start|private)
     database
     export DATABASE_URL="postgresql://peluang_app:$(<"$state/app-password")@127.0.0.1:$PGPORT/peluang"
-    case $command in
-      start) exec bash "$api/private.sh" --local ;;
-      tunnel) exec bash "$api/private.sh" --tunnel ;;
-    esac
+    if [[ $command == start ]]; then
+      exec bash "$api/private.sh" --local
+    fi
     exec bash "$api/private.sh"
     ;;
   backup)
@@ -95,5 +94,5 @@ case $command in
     fi
     echo "Cadangan tanpa sesi: $file"
     ;;
-  *) fail 'Gunakan ./peluang setup | start | private | tunnel | backup' ;;
+  *) fail 'Gunakan ./peluang setup | start | private | backup' ;;
 esac

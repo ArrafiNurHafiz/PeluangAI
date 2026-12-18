@@ -155,6 +155,8 @@ def _model_settings(*, conversation=False):
         key = setting("NINEROUTER_API_KEY")
         model = setting("NINEROUTER_MODEL", "cbai/deepseek-v4.1-flash")
         origin = setting("NINEROUTER_ORIGIN")
+        if not origin and os.environ.get("VERCEL_ENV") in {"production", "preview"}:
+            raise ValueError("Vercel requires a hosted 9Router origin")
         if origin:
             if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
                 raise ValueError("NINEROUTER_ORIGIN must be an HTTPS origin")
