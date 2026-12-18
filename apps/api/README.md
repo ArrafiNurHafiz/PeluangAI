@@ -4,29 +4,29 @@ API menyediakan autentikasi, aset bersama, profil, slot, kebutuhan, minat, usula
 
 ## Instalasi persisten yang direkomendasikan
 
-Dari akar proyek di Linux, gunakan Bash, OpenSSL, Node 22+ dengan npm, `uv` atau Python 3.11+ dengan venv dan pip, serta Podman (atau ekspor `CONTAINER_ENGINE=docker`). Tidak memerlukan kunci Gemini.
+Dari akar proyek di Linux, gunakan Bash, OpenSSL, `uv` atau Python 3.11+ dengan venv dan pip, serta Podman (atau ekspor `CONTAINER_ENGINE=docker`).
 
 ```sh
 ./peluang setup
 ./peluang start
 ```
 
-- Buka `http://127.0.0.1:3100/#akun` pada komputer ini. Gunakan nama `admin`; buka berkas privat `apps/api/.local/initial-admin` untuk sandi awal acak. Segera pilih **Ubah kata sandi**, masuk lagi, lalu hapus berkas sandi awal yang sudah tidak berlaku. Setup berikutnya tidak mengubah akun yang sudah ada.
-- Di **Akun → Tambah anggota**, buat satu akun per peserta. Sampaikan sandi awal lewat kanal aman. Minta peserta mengubahnya; semua sesi akun tersebut berakhir saat sandi diganti. Ikuti [alur pemesanan](../web/README.md#alur-penggunaan).
-- `Ctrl+C` menghentikan aplikasi. Jalankan `./peluang start` lagi setelah restart. PostgreSQL 16 berjalan di `127.0.0.1:55440` dalam kontainer `peluang-postgres`, dengan volume permanen `peluang-pg16`. Untuk memperbarui, cadangkan dulu, hentikan aplikasi, lalu ulangi setup dan start. Migrasi tercatat dan dicek terhadap checksum.
+- Periksa `http://127.0.0.1:3100/api/v1/ready`. Masuk melalui API dengan nama `admin` dan sandi awal dari berkas privat `apps/api/.local/initial-admin`. Segera ganti sandi melalui `POST /api/v1/auth/password`, masuk lagi, lalu hapus berkas sandi awal yang sudah tidak berlaku. Setup berikutnya tidak mengubah akun yang sudah ada.
+- Gunakan `POST /api/v1/admin/users` untuk membuat satu akun per peserta. Sampaikan sandi awal lewat kanal aman. Minta peserta mengubahnya; semua sesi akun tersebut berakhir saat sandi diganti.
+- `Ctrl+C` menghentikan API dan Nginx. PostgreSQL 16 tetap berjalan di `127.0.0.1:55441` dalam kontainer `peluang-android-postgres`, dengan volume permanen `peluang-android-pg16`. Untuk memperbarui, cadangkan dulu, hentikan API, lalu ulangi setup dan start. Migrasi tercatat dan dicek terhadap checksum.
 - Jangan unggah `.local/`, `.env`, cadangan, atau kunci sertifikat. Simpan rahasia database di `.local/` secara aman bersama cadangan terpisah. Jangan mengubah nama direktori instalasi saat volume masih terikat. `./peluang backup` menyimpan arsip tanpa isi tabel sesi ke `.local/backups/` memakai klien PostgreSQL dalam kontainer. Pindahkan salinan terenkripsi ke media lain; uji pemulihan pada database terpisah.
-- Untuk LAN, **gantikan** start lokal dengan `PRIVATE_IP=192.168.1.20 TLS_DIR=/etc/peluang/tls ./peluang private`. Gunakan IP dan sertifikat jaringan sendiri seperti panduan HTTPS di bawah. Mode lokal, privat dan uji E2E menggunakan port hulu yang sama, jadi jangan jalankan bersamaan.
+- Untuk LAN, **gantikan** start lokal dengan `PRIVATE_IP=192.168.1.20 TLS_DIR=/etc/peluang/tls ./peluang private`. Gunakan IP dan sertifikat jaringan sendiri seperti panduan HTTPS di bawah. Jangan jalankan dua server pada port API yang sama.
 
 ## Prasyarat dan setup manual dengan database eksternal
 
-Butuh Python 3.11+, PostgreSQL dan reverse proxy yang melayani web dan API pada **origin yang sama**. Dari direktori `apps/api`, untuk pengembangan lokal:
+Butuh Python 3.11+ dan PostgreSQL. Dari direktori `apps/api`, untuk pengembangan lokal tanpa proksi:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 export DATABASE_URL='postgresql://peluang@127.0.0.1:5432/peluang'
-export PUBLIC_ORIGIN='http://localhost:3000'
-psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 -f ../../db/001_auth_assets.sql -f ../../db/002_profiles.sql -f ../../db/003_requests.sql -f ../../db/004_planning.sql
+export PUBLIC_ORIGIN='http://127.0.0.1:8000'
+psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 -f ../../db/001_auth_assets.sql -f ../../db/002_profiles.sql -f ../../db/003_requests.sql -f ../../db/004_planning.sql -f ../../db/005_price_offers.sql
 .venv/bin/python provision_user.py --bootstrap
 .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
 ```
@@ -36,7 +36,7 @@ Ganti konfigurasi dengan milik sendiri melalui pengelola rahasia. Buat database 
 ## Menjalankan versi privat di Linux
 
 1. Siapkan PostgreSQL persisten (contoh: PostgreSQL 16 dengan volume data permanen). Batasi PostgreSQL ke loopback atau jaringan database. Simpan sandi role di `~/.pgpass` dengan mode 0600. Gunakan `DATABASE_URL` tanpa sandi sesuai alamat server. Terapkan langkah instalasi, migrasi dan bootstrap di atas, **tanpa** menjalankan perintah uvicorn terakhir. Buat akun terpisah untuk pemesan dan setiap penyedia.
-2. Jalankan `(cd ../web && npm ci && npm run build)` dengan Node 22+ tanpa `BACKEND_ORIGIN`. Pasang Bash, OpenSSL dan Podman, atau atur `CONTAINER_ENGINE=docker` di Linux. Siapkan direktori khusus berisi `fullchain.pem` dan `privkey.pem` yang hanya dapat dibaca operator. Sertifikat harus memuat IP privat server pada SAN dan rantainya dipercaya semua klien.
+2. Pasang Bash, OpenSSL dan Podman, atau atur `CONTAINER_ENGINE=docker` di Linux. Siapkan direktori khusus berisi `fullchain.pem` dan `privkey.pem` yang hanya dapat dibaca operator. Sertifikat harus memuat IP privat server pada SAN dan rantainya dipercaya aplikasi Android.
 3. Dari `apps/api`, sesuaikan alamat dan direktori, lalu jalankan:
 
 ```sh
@@ -44,9 +44,9 @@ export PRIVATE_IP=192.168.1.20 TLS_DIR=/etc/peluang/tls
 bash private.sh
 ```
 
-Buka `https://192.168.1.20:18443` dari jaringan yang diizinkan. Izinkan hanya port ini pada firewall untuk peserta. Nginx meneruskan `/api/v1/` ke API loopback 18081 dan halaman lain ke Next.js loopback 13001. Port harus kosong. Login dibatasi per IP (10/menit, burst 5; 429 saat penuh), termasuk bila pengguna berbagi NAT. API memeriksa origin eksak. `Ctrl+C` menghentikan ketiga proses, bukan PostgreSQL. Jangan gunakan HTTP selain untuk pengembangan lokal.
+Gunakan `https://192.168.1.20:18443/api/v1/` dari jaringan yang diizinkan. Izinkan hanya port ini pada firewall untuk peserta. Nginx meneruskan `/api/v1/` ke API loopback 18081 dan menolak jalur lain dengan 404. Port harus kosong. Login dibatasi per IP (10/menit, burst 5; 429 saat penuh), termasuk bila pengguna berbagi NAT. API memeriksa origin eksak. `Ctrl+C` menghentikan Nginx dan API, bukan PostgreSQL. Jangan gunakan HTTP selain untuk pengembangan lokal.
 
-Dari terminal lain, `curl --fail https://192.168.1.20:18443/api/v1/ready` harus memberi `{"ready":true}` dengan CA tepercaya. Respons 503 berarti periksa origin, koneksi PostgreSQL, migrasi dan akun admin. Probe tidak menguji Gemini. Uji masuk, persetujuan lintas akun dan keluar dari perangkat peserta sebelum membuka akses.
+Dari terminal lain, `curl --fail https://192.168.1.20:18443/api/v1/ready` harus memberi `{"ready":true}` dengan CA tepercaya. Respons 503 berarti periksa origin, koneksi PostgreSQL, migrasi dan akun admin. Probe tidak menguji penyedia AI. Uji masuk, persetujuan lintas akun dan keluar dari perangkat peserta sebelum membuka akses.
 
 ### Cadangan dan pemulihan
 
@@ -73,28 +73,18 @@ Keputusan usulan melalui `POST /api/v1/proposals/{id}/decision` memerlukan `appr
 
 `GET /assets` hanya menampilkan aset yang diberikan kepada akun, kecuali administrator. `GET /proposals` memberi `is_owner` dan `can_confirm` saat dibaca; konfirmasi selalu memvalidasi ulang. `GET /orders` menyertakan versi, spesifikasi, wilayah, jadwal dan satuan saat konfirmasi. Penyedia hanya melihat tugasnya. Setiap tugas menunjukkan jumlah semula, kuota yang dilepas dan apakah ada insiden aktif.
 
-## Demo lokal tanpa kata sandi
-
-Hanya untuk database sementara `peluang_review` di `127.0.0.1:55439`, dengan migrasi terpasang dan `PUBLIC_ORIGIN=http://localhost:3000`. Jalankan API dan web pada loopback saja. Untuk mengaktifkan, jalankan dari akar repositori:
-
-```sh
-podman exec -i peluang-review-db psql -X -v ON_ERROR_STOP=1 -U postgres -d peluang_review < apps/api/demo.sql
-```
-
-Skrip mengisi tiga aset dan profil, enam kebutuhan serta tiga pesanan contoh. Jadwal dihitung dari hari pemasangan (WIB). Menjalankan ulang skrip tidak menggandakan contoh atau mengatur ulang tindakan peserta. Jika jadwal berbenturan dengan slot yang sudah ada, pemasangan contoh dibatalkan tanpa mengubah data.
-
-`GET /api/v1/auth/demo` memeriksa ketersediaan. `POST /api/v1/auth/demo` menerima `{"role":"pemesan"}` atau `{"role":"penyedia"}` dengan pemeriksaan origin dan menerbitkan sesi biasa khusus akun contoh nonadmin. Tidak ada akses tanpa sandi untuk pengguna lain. Jangan gunakan data nyata atau meneruskan port demo ke jaringan. Untuk menonaktifkan, hentikan layanan review.
-
 ## Pengujian
 
 Siapkan database PostgreSQL **uji terisolasi**, set `TEST_DATABASE_URL`, lalu jalankan `.venv/bin/pytest -q`. Jangan gunakan database aplikasi. Pengujian tidak membuktikan keamanan TLS, reverse proxy, rate limiting atau kesiapan produksi.
 
-## Langkah terakhir: asisten AI (opsional)
+## Asisten AI
 
-Isi `apps/api/.env` di server lalu buka **Asisten AI → Analisis kebutuhan**. Setiap nilai lingkungan proses mengalahkan nilai bernama sama di berkas. Konfigurasi berkas dibaca ulang tiap permintaan tanpa restart. Jangan pakai `NEXT_PUBLIC_`. Kunci pertama yang terisi menentukan penyedia:
+Jalankan 9Router di `127.0.0.1:20128`. Pada `apps/api/.env`, pilih `PELUANG_ASSISTANT=9router`, isi `NINEROUTER_API_KEY` dengan token 9Router dan gunakan `NINEROUTER_MODEL=cbai/deepseek-v4.1-flash`. Variabel proses mengalahkan nilai di berkas. Berkas dibaca per permintaan; jangan kirim kunci ke Android.
 
-1. Tencent TokenHub: isi `TOKENHUB_API_KEY`, `TOKENHUB_REGION=guangzhou` dan `TOKENHUB_MODEL=hy4` sesuai layanan. Untuk galat `401006`, periksa aktivasi model dan ID layanan di **Online Inference** untuk wilayah tersebut. Gunakan nilai `model` dari contoh panggilan layanan aktif. Instalasi tanpa pengaturan wilayah dan model tetap memakai `singapore` dan `step-5`. Kosongkan `TOKENHUB_MODEL` untuk melewati Tencent.
-2. Gemini langsung: `GOOGLE_API_KEY`; `GEMINI_MODEL` opsional.
-3. 9Router lokal: `NINEROUTER_API_KEY` dengan token 9Router dan `NINEROUTER_MODEL` (default `cx/gpt-6.1-terra`). Aktifkan 9Router di `127.0.0.1:20128` dengan akses Chat Completions dan pemanggilan fungsi.
+**Tanya asisten**: `POST /api/v1/agent/chat` menerima `message` (1–1.000 karakter) dan `context` opsional dari balasan `ok` terakhir. Pesan dan hingga empat pasang tanya jawab diteruskan ke DeepSeek melalui 9Router. Jangan sertakan data pribadi. Server memeriksa topik dan jawaban tanpa mengakses pesanan. `refused` dan `unavailable` tidak mengganti konteks. Riwayat tidak disimpan dalam basis data. Konteks terikat pada sesi dan proses API tunggal; setelah restart, mulai percakapan baru. Mode ini hanya aktif dengan 9Router.
 
-Kosongkan ketiga kunci untuk menonaktifkan AI. Tidak ada peralihan penyedia saat gagal. Hanya nama kolom yang belum lengkap dan hasil agregat pencarian yang diteruskan. Identitas, detail pribadi, dan keputusan tetap di aplikasi.
+Untuk analisis kebutuhan, simpan draf terlebih dahulu. Server memeriksa kepemilikan dan mencari kandidat yang benar-benar berminat. 9Router menerima nama kolom yang belum lengkap dan jumlah kandidat melalui Chat Completions. Server memvalidasi JSON model, memakai prioritas pertanyaannya dan menghitung kapasitas, biaya serta selisih dari penawaran tersimpan.
+
+Jika ada harga khusus aktif, analisis membandingkan versi itu, bukan menghitung ulang dari profil. 9Router menerima total awal dan baru, anggaran, kekurangan jumlah dan status kelayakan konfirmasi, tanpa identitas atau catatan. AI menentukan hal yang perlu ditinjau lebih dulu; server menampilkan angka dari versi tersimpan. Penawaran dan persetujuan tetap berfungsi tanpa AI.
+
+Jika AI gagal, perbaiki koneksi atau kunci lalu pilih **Coba lagi**. Tidak ada simulasi atau perpindahan penyedia otomatis. Integrasi lain hanya aktif bila dipilih secara eksplisit: `tokenhub` memakai `TOKENHUB_API_KEY`, `TOKENHUB_REGION`, `TOKENHUB_MODEL`; `gemini` memakai `GOOGLE_API_KEY` dan `GEMINI_MODEL`.
