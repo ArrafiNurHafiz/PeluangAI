@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyCookie
+from psycopg import sql
 from psycopg.rows import dict_row
 from pydantic import (
     BaseModel,
@@ -24,6 +25,9 @@ from pydantic import (
 
 SESSION_COOKIE = "peluang_session"
 SESSION_SECONDS = 8 * 60 * 60
+DEMO_SCHEMA = "peluang_demo"
+DEMO_PREFIX = "demo."
+DEMO_SECONDS = 30 * 60
 hasher = PasswordHasher()
 # Equalize the expensive password verification path for unknown usernames.
 DUMMY_HASH = hasher.hash(secrets.token_urlsafe(32))
@@ -75,6 +79,10 @@ class Login(BaseModel):
     password: CurrentPassword
 
 
+class GuestLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class UserCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     username: Username
@@ -121,17 +129,29 @@ def csrf(
         raise HTTPException(status_code=403, detail="Invalid request origin")
 
 
+def _use_demo_schema(db: DB) -> None:
+    # Scope to this transaction only. Never fall back to real accounts or tables.
+    db.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(DEMO_SCHEMA)))
+    if db.execute("SELECT to_regclass('sessions') AS sessions").fetchone()["sessions"] is None:
+        raise HTTPException(status_code=503, detail="Demo not ready")
+
+
 def current_user(
     db: DB, token: Annotated[str | None, Depends(APIKeyCookie(name=SESSION_COOKIE, auto_error=False))],
 ) -> User:
     if not token or not token.isascii() or len(token) > 128:
         raise HTTPException(status_code=401, detail="Authentication required")
+    demo = token.startswith(DEMO_PREFIX)
+    if demo:
+        if os.getenv("PELUANG_DEMO") != "1":
+            raise HTTPException(status_code=401, detail="Authentication required")
+        _use_demo_schema(db)
     row = db.execute(
         "SELECT u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token_hash = %s AND s.expires_at > now()",
         (hashlib.sha256(token.encode()).digest(),),
     ).fetchone()
-    if row is None:
+    if row is None or (demo and (row["is_admin"] or row["username"] != "demo")):
         raise HTTPException(status_code=401, detail="Authentication required")
     return User(**row)
 
@@ -191,11 +211,11 @@ def _verified_account(db: DB, username: str, password: SecretStr) -> dict | None
     return row
 
 
-def _limit_login(request: Request, db: DB) -> None:
+def _limit_login(request: Request, db: DB, *, demo: bool = False) -> None:
     source = request.client.host if request.client else "unknown"
     if os.getenv("VERCEL") == "1":
         source = request.headers.get("x-vercel-forwarded-for", source)
-    digest = hashlib.sha256(source.encode()).digest()
+    digest = hashlib.sha256((("demo:" if demo else "") + source).encode()).digest()
     limit = db.execute("""
         INSERT INTO login_limits AS l (source_hash, attempts, expires_at)
         VALUES (%s, 1, now() + interval '1 minute')
@@ -226,9 +246,28 @@ def login(payload: Login, request: Request, response: Response, db: DB) -> User:
     return _issue_session(row, response, db)
 
 
-def _issue_session(row: dict, response: Response, db: DB) -> User:
-    token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(UTC) + timedelta(seconds=SESSION_SECONDS)
+@app.post("/api/v1/auth/guest", dependencies=[Depends(csrf)])
+def guest_login(payload: GuestLogin, request: Request, response: Response, db: DB) -> User:
+    if os.getenv("PELUANG_DEMO") != "1":
+        raise HTTPException(status_code=404, detail="Demo disabled")
+    if request.cookies.get(SESSION_COOKIE):
+        raise HTTPException(status_code=409, detail="Sign out first")
+    _limit_login(request, db, demo=True)
+    _use_demo_schema(db)
+    row = db.execute("""
+        SELECT id, username, is_admin, password_hash FROM users
+        WHERE username = 'demo' AND NOT is_admin AND password_hash = '!'
+    """).fetchone()
+    if not row:
+        raise HTTPException(status_code=503, detail="Demo not ready")
+    db.execute("DELETE FROM sessions WHERE user_id = %s AND expires_at <= now()", (row["id"],))
+    return _issue_session(row, response, db, demo=True)
+
+
+def _issue_session(row: dict, response: Response, db: DB, *, demo: bool = False) -> User:
+    token = (DEMO_PREFIX if demo else "") + secrets.token_urlsafe(32)
+    lifetime = DEMO_SECONDS if demo else SESSION_SECONDS
+    expires_at = datetime.now(UTC) + timedelta(seconds=lifetime)
     # Recheck after Argon2. FOR SHARE orders the insert against password updates
     # so a concurrent change either revokes this session or prevents its creation.
     inserted = db.execute("""
@@ -237,7 +276,7 @@ def _issue_session(row: dict, response: Response, db: DB) -> User:
     """, (hashlib.sha256(token.encode()).digest(), expires_at, row["id"], row["password_hash"]))
     if not inserted.rowcount:
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+    response.set_cookie(SESSION_COOKIE, token, max_age=lifetime, httponly=True,
                         secure=public_origin().startswith("https://"), samesite="strict", path="/")
     response.headers["Cache-Control"] = "no-store"
     return User(username=row["username"], is_admin=row["is_admin"])

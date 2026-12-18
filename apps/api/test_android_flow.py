@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+import main
 from main import hasher
 from server import app
 
@@ -48,6 +49,51 @@ def participants(monkeypatch):
             assert client.post('/api/v1/auth/login', json=credentials).status_code == 200
             clients[name] = client
         yield clients, db
+
+
+def test_guest_cannot_access_real_data_or_choose_an_account(participants, monkeypatch):
+    clients, db = participants
+    path = '/api/v1/auth/guest'
+    monkeypatch.delenv('PELUANG_DEMO', raising=False)
+    with TestClient(app, base_url=ORIGIN, headers=HEADERS) as guest:
+        assert guest.post(path, json={}).status_code == 404
+        monkeypatch.setenv('PELUANG_DEMO', '1')
+        schema = 'demo_' + uuid4().hex
+        monkeypatch.setattr(main, 'DEMO_SCHEMA', schema)
+        assert guest.post(path, json={}).status_code == 503
+        assert guest.get('/api/v1/auth/me').status_code == 401
+        assert guest.post(path, json={'username': 'admin'}).status_code == 422
+        assert guest.post(path, json={}, headers={'Origin': 'https://wrong.example'}).status_code == 403
+        assert clients['admin'].post(path, json={}).status_code == 409
+        assert clients['admin'].get('/api/v1/auth/me').json()['is_admin']
+        assert clients['buyer'].post('/api/v1/requests', json={'category': 'Pribadi'}).status_code == 201
+        namespace = sql.Identifier(schema)
+        db.execute(sql.SQL('CREATE SCHEMA {}').format(namespace))
+        try:
+            with db.transaction():
+                db.execute(sql.SQL('SET LOCAL search_path TO {}').format(namespace))
+                for migration in sorted((Path(__file__).resolve().parents[2] / 'db').glob('[0-9][0-9][0-9]_*.sql')):
+                    db.execute(migration.read_text())
+                db.execute("INSERT INTO users(username,password_hash) VALUES ('demo','!')")
+            response = guest.post(path, json={})
+            assert response.json() == {'username': 'demo', 'is_admin': False}
+            assert 'Max-Age=1800' in response.headers['set-cookie']
+            assert guest.get('/api/v1/auth/me').json() == response.json()
+            assert guest.get('/api/v1/admin/users').status_code == 403
+            assert guest.get('/api/v1/requests').json() == []
+            assert guest.post('/api/v1/requests', json={'category': 'Latihan'}).status_code == 201
+            assert guest.get('/api/v1/requests').json()[0]['category'] == 'Latihan'
+            assert db.execute('SELECT category FROM requests').fetchall() == [('Pribadi',)]
+            token = guest.cookies.get(main.SESSION_COOKIE)
+            monkeypatch.setenv('PELUANG_DEMO', '0')
+            assert guest.get('/api/v1/auth/me').status_code == 401
+            monkeypatch.setenv('PELUANG_DEMO', '1')
+            assert guest.post('/api/v1/auth/logout').status_code == 204
+            guest.cookies.set(main.SESSION_COOKIE, token)
+            assert guest.get('/api/v1/auth/me').status_code == 401
+            assert clients['buyer'].get('/api/v1/auth/me').json()['username'] == 'buyer'
+        finally:
+            db.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(namespace))
 
 
 def test_replan_requires_fresh_consent_then_fulfills_exactly_once(participants, monkeypatch):

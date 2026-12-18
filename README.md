@@ -16,7 +16,15 @@ Android memanggil API Vercel. API menghubungi PostgreSQL eksternal untuk data da
 
 Setelah deploy, periksa `GET https://<domain>/api/v1/ready` dan `GET https://<domain>/api/v1/openapi.json`. Respons `{"ready":true}` memeriksa konfigurasi origin, skema dan admin PostgreSQL, bukan koneksi AI. Uji terpisah dengan `POST /api/v1/agent/chat` setelah login. Gunakan data demo terisolasi untuk pengujian publik.
 
-Untuk Android, gunakan `https://<domain>/api/v1/` sebagai URL dasar dan `https://<domain>` sebagai `Origin`. Ikuti langkah 5–6 di bawah dengan domain Vercel menggantikan IP LAN.
+## Menyambungkan APK Android
+
+Gunakan nilai `PUBLIC_ORIGIN` yang sama di Vercel dan saat membangun aplikasi di cabang `frontend`: origin HTTPS huruf kecil, tanpa `/api/v1`, garis miring akhir atau port default. Setelah mengekspor `PUBLIC_ORIGIN`, jalankan `./gradlew :app:assembleDebug` di cabang Android. Untuk GitHub Actions gunakan **Settings → Secrets and variables → Actions → Variables → PUBLIC_ORIGIN**. Hanya alamat publik ini yang masuk ke APK. Klien menambahkan `/api/v1/` sendiri dan mengirim origin yang sama saat login. Jika variabel kosong, masukkan alamat server sekali pada layar masuk.
+
+### Masuk demo tanpa sandi
+
+1. Setelah memasang database utama, jalankan sekali dari akar cabang backend dengan akun migrasi: `psql "$MIGRATION_DATABASE_URL" -X -v runtime=peluang_app -f db/demo.sql`. Sesuaikan `runtime` dengan nama role aplikasi di `DATABASE_URL`. Skrip membuat skema baru `peluang_demo` dengan contoh katering dan peluang di Bandung. Tidak menimpa skema yang sudah ada.
+2. Atur `PELUANG_DEMO=1` di **lingkungan server** untuk presentasi, lalu deploy ulang. Batasi akses dan penggunaan AI selama presentasi karena semua pengunjung dapat memakai sesi ini. Nonaktifkan dengan `PELUANG_DEMO=0` dan deploy ulang. Login akun biasa tidak berubah.
+3. Ketuk **Masuk demo**. Aplikasi mengirim `POST /api/v1/auth/guest` dengan `{}`. Sesi berlaku 30 menit, tidak memiliki akses admin, dan bisa diakhiri lewat **Keluar**. Semua tamu berbagi data latihan yang tersimpan setelah logout. Jangan gunakan data pribadi. Contoh permintaan terbit memiliki tenggat 21 hari sejak pemasangan.
 
 ## Alur aplikasi Android
 

@@ -89,7 +89,7 @@ case $command in
     mkdir -p "$state/backups"
     file=$(mktemp "$state/backups/$(date +%Y%m%d-%H%M%S)-XXXXXX.dump")
     if ! "$engine" exec "$container" pg_dump -U postgres -Fc --no-owner --no-acl \
-        --exclude-table-data=public.sessions --exclude-table-data=public.login_limits peluang > "$file"; then
+        --exclude-schema=peluang_demo --exclude-table-data=public.sessions --exclude-table-data=public.login_limits peluang > "$file"; then
       rm -f "$file"
       fail 'Pencadangan gagal.'
     fi
