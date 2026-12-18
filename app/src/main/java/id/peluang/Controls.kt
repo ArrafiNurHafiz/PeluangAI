@@ -55,7 +55,7 @@ fun Block(title: String, content: @Composable () -> Unit) {
 
 @Composable
 fun Action(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth(), enabled = enabled && !LocalBusy.current) { Text(text) }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled && !LocalBusy.current) { Text(text) }
 }
 
 @Composable

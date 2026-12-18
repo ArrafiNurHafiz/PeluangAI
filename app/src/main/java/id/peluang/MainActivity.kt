@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +16,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -30,6 +36,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private val paper = Color(0xFFFBFAF4)
+private val ink = Color(0xFF132F27)
+private val forest = Color(0xFF096047)
+private val mint = Color(0xFFE1F1E7)
+private val night = Color(0xFF10231C)
+private val bright = Color(0xFF8AE5B7)
+private val lightPalette = lightColorScheme(
+    primary = forest, onPrimary = Color.White, primaryContainer = mint, onPrimaryContainer = ink,
+    background = paper, surface = paper, onSurface = ink, onBackground = ink,
+    onSurfaceVariant = Color(0xFF536A60), surfaceContainer = Color.White, surfaceContainerHigh = mint,
+    surfaceTint = forest, outlineVariant = mint, error = Color(0xFFAA2C25),
+)
+private val darkPalette = darkColorScheme(
+    primary = bright, onPrimary = night, primaryContainer = forest, onPrimaryContainer = Color.White,
+    background = night, surface = night, onSurface = paper, onBackground = paper,
+    onSurfaceVariant = Color(0xFFAEC6BB), surfaceContainer = Color(0xFF183229),
+    surfaceContainerHigh = Color(0xFF183229), surfaceTint = bright, outlineVariant = forest,
+    error = Color(0xFFFFB4AB),
+)
+
 @Composable
 fun Peluang(model: AppModel) {
     val page = model.page
@@ -37,14 +63,23 @@ fun Peluang(model: AppModel) {
     BackHandler(enabled = inSection || model.busy) {
         if (!model.busy) model.open(Page.Menu)
     }
-    MaterialTheme {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkPalette else lightPalette) {
         Surface(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalBusy provides model.busy) {
-                Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (inSection) TextButton({ model.open(Page.Menu) }, enabled = !model.busy) { Text("Menu") }
-                        Box(Modifier.weight(1f)) { Heading(page.title) }
-                        if (inSection) TextButton(model::refresh, enabled = !model.busy) { Text("Perbarui") }
+                Column(Modifier.safeDrawingPadding().imePadding().wrapContentWidth(Alignment.CenterHorizontally)
+                    .widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (inSection) {
+                            TextButton({ model.open(Page.Menu) }, enabled = !model.busy) { Text("Menu") }
+                            Box(Modifier.weight(1f)) { Heading(page.title) }
+                            TextButton(model::refresh, enabled = !model.busy) { Text("Perbarui") }
+                        } else {
+                            Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(36.dp))
+                            Spacer(Modifier.width(gap))
+                            Text("PeluangAI", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold)
+                            if (page == Page.Menu) TextButton(model::logout, enabled = !model.busy) { Text("Keluar") }
+                        }
                     }
                     if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (model.message.isNotBlank()) {
@@ -81,10 +116,15 @@ private fun Login(model: AppModel) {
     var server by remember { mutableStateOf(prefs.getString("origin", "").orEmpty()) }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    Text("Gunakan alamat server dari administrator. Contoh: https://192.168.1.20:18443")
+    Spacer(Modifier.height(24.dp))
+    Text("Masuk ke ruang usaha", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Text("Gunakan akun dan alamat API dari administrator. Pastikan alamatnya benar sebelum memasukkan kata sandi.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(gap))
     Field("Alamat server HTTPS", server) { server = it }
     Field("Nama pengguna", name) { name = it }
     Field("Kata sandi", password, secret = true) { password = it }
+    Spacer(Modifier.height(gap))
     Action("Masuk", server.isNotBlank() && name.isNotBlank() && password.isNotEmpty()) {
         model.login(server, name, password) { address -> prefs.edit { putString("origin", address) } }
     }
@@ -92,11 +132,31 @@ private fun Login(model: AppModel) {
 
 @Composable
 private fun Menu(model: AppModel) {
-    Text("Masuk sebagai ${model.username}" + if (model.isAdmin) " (administrator)" else "")
-    Page.entries.forEach { section ->
-        if (section != Page.Login && section != Page.Menu) Action(section.title) { model.open(section) }
+    Text("Halo, ${model.username}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    if (model.isAdmin) Text("Administrator", color = MaterialTheme.colorScheme.primary)
+    Action(Page.Assistant.title) { model.open(Page.Assistant) }
+    MenuGroup(model, "Pesanan", Page.Requests to "Susun draf dan terbitkan permintaan",
+        Page.Proposals to "Tinjau harga dan beri persetujuan",
+        Page.Orders to "Serahkan hasil atau catat pengembalian")
+    MenuGroup(model, "Usaha saya", Page.Opportunities to "Temukan permintaan yang cocok",
+        Page.Profiles to "Kelola tarif dan kapasitas",
+        Page.Assets to if (model.isAdmin) "Atur aset dan hak akses" else "Lihat aset yang bisa digunakan",
+        Page.Account to if (model.isAdmin) "Kelola anggota dan kata sandi" else "Ubah kata sandi")
+}
+
+@Composable
+private fun MenuGroup(model: AppModel, title: String, vararg items: Pair<Page, String>) {
+    Spacer(Modifier.height(gap))
+    Heading(title)
+    for ((page, caption) in items) {
+        HorizontalDivider()
+        Column(Modifier.fillMaxWidth().clickable(enabled = !model.busy, role = androidx.compose.ui.semantics.Role.Button) {
+            model.open(page)
+        }.padding(vertical = 4.dp).heightIn(min = 48.dp)) {
+            Text(page.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text(caption, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
-    Action("Keluar", onClick = model::logout)
 }
 
 @Composable

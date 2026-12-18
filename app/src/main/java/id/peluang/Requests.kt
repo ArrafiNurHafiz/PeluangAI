@@ -1,6 +1,11 @@
 package id.peluang
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -8,7 +13,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import org.json.JSONObject
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -29,6 +37,7 @@ private class RequestDraft(
     private val source: JSONObject? = null,
     val editId: Long? = null,
     shortage: Long? = null,
+    val questions: List<String>? = null,
 ) {
     private fun initial(field: String) = source?.text(field).orEmpty()
 
@@ -81,6 +90,9 @@ private class RequestDraft(
         val until = body.time("ends_at")
         val due = body.time("deadline")
         require(from == null || until == null || from < until) { "Waktu selesai harus setelah waktu mulai." }
+        if (unit.trim().equals("hari", ignoreCase = true) && from != null && until != null) {
+            require(Duration.between(from, until) <= Duration.ofHours(24)) { "Durasi sewa maksimal 24 jam." }
+        }
         require(due == null || from == null || due <= from) { "Tenggat tidak boleh setelah waktu mulai." }
         if (published) {
             require(requestLabels.keys.none(body::isNull)) { "Lengkapi semua kolom permintaan yang sudah terbit." }
@@ -94,10 +106,46 @@ private fun JSONObject.time(field: String): Instant? =
     if (isNull(field)) null else OffsetDateTime.parse(text(field)).toInstant()
 
 @Composable
+private fun ExtractRequest(model: AppModel, text: String, change: (String) -> Unit, review: (RequestDraft?) -> Unit) {
+    var feedback by remember(text) { mutableStateOf("") }
+    var attempted by remember(text) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val message = text.trim()
+    val length = message.codePointCount(0, message.length)
+    Heading("Draf dari cerita Anda")
+    Text("Contoh: Butuh 300 kotak nasi ayam di Bandung. Anggaran Rp3 juta. Boleh dibagi.")
+    Field("Ceritakan kebutuhan Anda", text) { change(it) }
+    Text("Gunakan tanggal lengkap dan jam WIB. Pesan dikirim ke AI, jadi jangan tulis kontak atau data pribadi.")
+    if (length > 1000) Text("Maksimal 1.000 karakter.", color = MaterialTheme.colorScheme.error)
+    if (feedback.isNotBlank()) Text(feedback, color = MaterialTheme.colorScheme.error)
+    Action(if (attempted && !model.busy) "Coba lagi" else "Susun draf", length in 1..1000) {
+        focus.clearFocus()
+        model.submit(refresh = false) { api ->
+            attempted = true
+            feedback = ""
+            val result = api.post("agent/extract", json("message" to message))
+            if (result.text("status") == "ok") {
+                val questions = result.getJSONArray("questions")
+                review(RequestDraft(result.getJSONObject("draft"), questions = List(questions.length()) {
+                    questions.getString(it)
+                }))
+            } else {
+                feedback = result.getString("explanation")
+                attempted = result.optBoolean("can_retry")
+            }
+        }
+    }
+    TextButton(onClick = { review(null) }, enabled = !model.busy) { Text("Kembali ke daftar") }
+}
+
+@Composable
 private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObject?) -> Unit) {
     val id = draft.editId
     Heading(if (id == null) "Permintaan baru" else "Ubah permintaan #$id")
-    if (draft.published) {
+    if (draft.questions != null) {
+        Text("Periksa hasil AI sebelum menyimpan. Permintaan ini belum diterbitkan.")
+        draft.questions.forEach { Text(it, color = MaterialTheme.colorScheme.primary) }
+    } else if (draft.published) {
         Text("Semua kolom wajib diisi. Perubahan akan membatalkan proposal aktif.")
     } else {
         Text("Anda bisa menyimpan draf sebelum semua kolom terisi.")
@@ -106,6 +154,10 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
     Field("Wilayah", draft.region) { draft.region = it }
     Field("Spesifikasi", draft.specification) { draft.specification = it }
     Field("Satuan", draft.unit) { draft.unit = it }
+    when (draft.unit.trim().lowercase()) {
+        "hari" -> Text("Sewa maksimal 24 jam. Jumlah menunjukkan banyaknya aset.")
+        "sesi" -> Text("Setiap slot harus mencakup seluruh jadwal sesi.")
+    }
     Field("Jumlah", draft.quantity, numeric = true) { draft.quantity = it }
     Field("Anggaran total (Rp)", draft.budget, numeric = true) { draft.budget = it }
     Choice("Pembagian pekerjaan", draft.split, splitOptions) { draft.split = it }
@@ -119,7 +171,9 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
             onClose(if (id == null) api.post("requests", body) else api.put("requests/$id", body))
         }
     }
-    Action("Batal") { onClose(null) }
+    TextButton(onClick = { onClose(null) }, enabled = !model.busy) {
+        Text(if (draft.questions != null) "Kembali ke cerita" else "Batal")
+    }
 }
 
 @Composable
@@ -171,6 +225,15 @@ fun Requests(model: AppModel) {
     var requests by remember { mutableStateOf<List<JSONObject>?>(null) }
     var review by remember { mutableStateOf<JSONObject?>(null) }
     var editor by remember { mutableStateOf<RequestDraft?>(null) }
+    var extracting by remember { mutableStateOf(false) }
+    var story by remember { mutableStateOf("") }
+    BackHandler(enabled = !model.busy && (editor != null || extracting || review != null)) {
+        when {
+            editor != null -> editor = null
+            extracting -> extracting = false
+            else -> review = null
+        }
+    }
     LaunchedEffect(model.copyRequest) {
         model.copyRequest?.let {
             editor = RequestDraft(it)
@@ -186,8 +249,15 @@ fun Requests(model: AppModel) {
     val row = review
     when {
         draft != null -> RequestForm(model, draft) { saved ->
-            if (saved != null) review = saved
+            if (saved != null) {
+                review = saved
+                extracting = false
+                story = ""
+            }
             editor = null
+        }
+        extracting -> ExtractRequest(model, story, { story = it }) {
+            if (it == null) extracting = false else editor = it
         }
         row != null -> {
             val id = row.getLong("id")
@@ -197,9 +267,11 @@ fun Requests(model: AppModel) {
             if (status == "draft" || status == "published") {
                 val missing = requestLabels.filterKeys(row::isNull).values
                 val expired = row.time("deadline")?.let { it <= Instant.now() } == true
-                if (missing.isNotEmpty()) Text("Belum diisi: ${missing.joinToString()}.")
+                if (missing.isNotEmpty()) Text("Lengkapi sebelum terbit: ${missing.joinToString()}.")
                 if (expired) Text("Tenggat sudah lewat. Ubah jadwal untuk melanjutkan.")
-                Action("Ubah permintaan") { editor = RequestDraft(row, editId = id) }
+                OutlinedButton(onClick = { editor = RequestDraft(row, editId = id) },
+                    modifier = Modifier.fillMaxWidth(), enabled = !model.busy) { Text("Ubah permintaan") }
+                if (!expired) AnalyzeRequest(model, row)
                 if (status == "draft") {
                     Action("Terbitkan permintaan", enabled = missing.isEmpty() && !expired) {
                         model.submit("Permintaan diterbitkan.") { api -> review = api.post("requests/$id/publish") }
@@ -208,12 +280,15 @@ fun Requests(model: AppModel) {
                     key(id) { CalculateAllocation(model, id) { editor = it } }
                 }
             }
-            Action("Salin ke permintaan baru") { editor = RequestDraft(row) }
-            Action("Kembali ke daftar") { review = null }
+            TextButton(onClick = { editor = RequestDraft(row) }, enabled = !model.busy) { Text("Salin ke permintaan baru") }
+            TextButton(onClick = { review = null }, enabled = !model.busy) { Text("Kembali ke daftar") }
         }
         else -> {
             Heading("Permintaan saya")
-            Action("Buat permintaan") { editor = RequestDraft() }
+            Action("Buat draf dengan AI") { extracting = true }
+            OutlinedButton(onClick = { editor = RequestDraft() }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) {
+                Text("Isi formulir manual")
+            }
             if (requests?.isEmpty() == true) Text("Belum ada permintaan.")
             requests?.forEach { item ->
                 val id = item.getLong("id")
@@ -273,6 +348,7 @@ fun Opportunities(model: AppModel) {
                 RequestTerms(row)
                 Text("Slot #$slot: ${wib(row.text("slot_starts_at"))} – ${wib(row.text("slot_ends_at"))} WIB")
                 Text("Tersedia: ${row.getLong("available")} ${row.text("unit")} · Tarif Anda: ${rupiah(row.getLong("rate_idr"))} per ${row.text("unit")}")
+                Text("Sumber: ${if (row.text("source") == "internal") "PeluangAI" else row.text("source")}")
                 Text(row.text("reason"))
                 if (interested) Text("Anda sudah berminat. Menarik minat membatalkan proposal aktif.")
                 Action(if (interested) "Tarik minat" else "Nyatakan minat") {

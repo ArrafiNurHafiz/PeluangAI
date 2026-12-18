@@ -48,6 +48,10 @@ private fun PlanningList(model: AppModel, proposals: Boolean, open: (Long) -> Un
             } else {
                 val tasks = item.rows("tasks")
                 Text("${tasks.size} tugas · ${tasks.count { it.getBoolean("has_open_incident") }} insiden terbuka")
+                if (item.text("unit").equals("hari", ignoreCase = true)) {
+                    val pending = tasks.count { it.isNull("returned_at") }
+                    if (pending > 0) Text("$pending aset belum kembali")
+                }
             }
             Action("Lihat $name #$id") { open(id) }
         }
@@ -270,7 +274,7 @@ fun Orders(model: AppModel) {
                 WorkTerms(order)
                 ShortageDraft(model, order, tasks.sumOf { it.getLong("released") })
                 for (task in tasks) key(task.getLong("id")) {
-                    OrderTask(model, order, task) { selectedTask = task.getLong("id") }
+                    OrderTask(model, order, task, { detail = it }) { selectedTask = task.getLong("id") }
                 }
             } else {
                 val task = tasks.first { it.getLong("id") == taskId }
@@ -282,7 +286,9 @@ fun Orders(model: AppModel) {
 }
 
 @Composable
-private fun OrderTask(model: AppModel, order: JSONObject, task: JSONObject, viewIncidents: () -> Unit) {
+private fun OrderTask(
+    model: AppModel, order: JSONObject, task: JSONObject, updateOrder: (JSONObject) -> Unit, viewIncidents: () -> Unit,
+) {
     val id = task.getLong("id")
     val owner = order.getBoolean("is_owner")
     val status = task.text("status")
@@ -310,9 +316,25 @@ private fun OrderTask(model: AppModel, order: JSONObject, task: JSONObject, view
                 Action("Minta revisi") { transition("revise", "Revisi diminta.") }
             }
         }
+        if (unit.equals("hari", ignoreCase = true)) {
+            if (!task.isNull("returned_at")) {
+                Text("Dikembalikan ${wib(task.text("returned_at"))} WIB")
+            } else {
+                Text("Pengembalian belum tercatat.")
+                if (!owner && !open) {
+                    // The server checks the start time; the phone clock may be wrong.
+                    ConfirmAction("Catat pengembalian",
+                        "Pastikan aset tugas #$id sudah Anda terima kembali. Aset akan tersedia untuk disewa lagi dan insiden baru tidak dapat dibuat.") {
+                        model.submit("Pengembalian dicatat.", refresh = false) { api ->
+                            updateOrder(api.post("tasks/$id/return"))
+                        }
+                    }
+                }
+            }
+        }
         val label = when {
             open -> "Tinjau insiden"
-            status == "accepted" || status == "cancelled" -> "Riwayat insiden"
+            status == "accepted" || status == "cancelled" || !task.isNull("returned_at") -> "Riwayat insiden"
             else -> "Lihat atau laporkan insiden"
         }
         Action(label, onClick = viewIncidents)
@@ -355,7 +377,8 @@ private fun TaskIncidents(model: AppModel, order: JSONObject, task: JSONObject, 
             }
         }
     }
-    if (task.text("status") != "accepted" && task.text("status") != "cancelled" && incidents.none { it.text("status") == "open" }) {
+    if (task.isNull("returned_at") && task.text("status") != "accepted" && task.text("status") != "cancelled" &&
+        incidents.none { it.text("status") == "open" }) {
         IncidentForm(model, task.getLong("id"), quantity, unit)
     }
 }

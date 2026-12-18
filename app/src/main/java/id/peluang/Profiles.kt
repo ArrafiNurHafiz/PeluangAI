@@ -47,6 +47,7 @@ fun Assets(model: AppModel) {
             var unit by remember { mutableStateOf("") }
             Field("Nama aset", name) { name = it }
             Field("Satuan", unit) { unit = it }
+            Text("Gunakan “hari” untuk sewa satu hari atau “sesi” untuk jasa. Daftarkan setiap aset sewa secara terpisah.")
             Action("Tambah aset", enabled = name.isNotBlank() && unit.isNotBlank()) {
                 model.submit("Aset ditambahkan. Atur akses pengguna di daftar aset.") { api ->
                     api.post("assets", json(
@@ -245,20 +246,24 @@ private fun SlotRow(model: AppModel, asset: ManagedAsset, slot: JSONObject?) {
     val start = remember(slot) { slot?.let { wib(it.text("starts_at")) }.orEmpty() }
     val end = remember(slot) { slot?.let { wib(it.text("ends_at")) }.orEmpty() }
     val reserved = slot?.getLong("reserved") ?: 0L
+    val rental = asset.unit.equals("hari", ignoreCase = true)
     Block(if (id == null) "Slot baru" else "$start – $end WIB") {
         if (slot != null && (!editing || reserved > 0)) {
             val capacity = slot.getLong("capacity")
-            Text("Tersedia ${capacity - reserved} dari $capacity ${asset.unit}")
+            if (rental) {
+                Text("Kapasitas: $capacity aset. Pemesanan baru menunggu pengembalian sewa sebelumnya.")
+            } else Text("Tersedia ${capacity - reserved} dari $capacity ${asset.unit}")
             if (reserved > 0) Text("$reserved ${asset.unit} sudah dipesan. Slot tidak dapat diubah.")
             else Action("Ubah slot") { editing = true }
         } else {
             var from by remember { mutableStateOf(start) }
             var until by remember { mutableStateOf(end) }
-            var capacity by remember { mutableStateOf(slot?.getLong("capacity")?.toString().orEmpty()) }
+            var capacity by remember { mutableStateOf(if (rental) "1" else slot?.getLong("capacity")?.toString().orEmpty()) }
             Text("Format waktu: yyyy-MM-dd HH:mm (WIB)")
             Field("Mulai", from) { from = it }
             Field("Selesai", until) { until = it }
-            Field("Kapasitas (${asset.unit})", capacity, numeric = true) { capacity = it }
+            if (rental) Text("Kapasitas tetap: 1 aset per slot sewa.")
+            else Field("Kapasitas (${asset.unit})", capacity, numeric = true) { capacity = it }
             Action("Simpan slot", enabled = from.isNotBlank() && until.isNotBlank() && capacity.isNotBlank()) {
                 model.submit("Slot disimpan.") { api ->
                     // Keep seconds and fractional seconds when only the capacity changes.

@@ -22,7 +22,7 @@ fun JSONObject.rows(key: String) = optJSONArray(key)?.objects().orEmpty()
 
 class ApiFailure(val status: Int, message: String) : IOException(message)
 
-private fun failure(status: Int, body: String): ApiFailure {
+private fun failure(status: Int, body: String, retryAfter: Long?): ApiFailure {
     val detail = try { JSONObject(body).opt("detail") } catch (_: JSONException) { null }
     val message = when {
         detail == "Conversation expired" -> "Sesi obrolan berakhir. Pilih Percakapan baru untuk memulai lagi."
@@ -30,6 +30,10 @@ private fun failure(status: Int, body: String): ApiFailure {
         detail == "Username already exists" -> "Nama pengguna sudah terdaftar."
         detail == "Invalid request origin" -> "Alamat server tidak sesuai dengan konfigurasi server."
         detail == "Slot overlaps another slot" -> "Jadwal bertumpuk dengan slot lain."
+        detail == "Rental has not started" -> "Sewa belum dimulai. Perbarui pesanan setelah waktu mulai."
+        detail == "Rental already returned" -> "Aset sudah dikembalikan. Perbarui pesanan."
+        detail == "Resolve the open incident first" -> "Selesaikan insiden yang masih terbuka terlebih dahulu."
+        status == 429 && retryAfter != null -> "Terlalu banyak permintaan. Coba lagi dalam $retryAfter detik."
         status == 429 -> "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi."
         status >= 500 -> "Layanan tidak tersedia ($status). Coba lagi nanti."
         detail is JSONArray -> detail.objects().joinToString("\n") { error ->
@@ -92,7 +96,7 @@ class Api(address: String, transport: OkHttpClient = defaultClient) {
             if (key != null) request.header("Idempotency-Key", key)
             client.newCall(request.build()).execute().use { response ->
                 val content = response.body?.string().orEmpty()
-                if (!response.isSuccessful) throw failure(response.code, content)
+                if (!response.isSuccessful) throw failure(response.code, content, response.header("Retry-After")?.toLongOrNull())
                 if (response.code == 204) "{}" else content
             }
         }

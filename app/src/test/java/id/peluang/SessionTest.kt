@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -68,6 +69,141 @@ class SessionTest {
             fail("Missing authentication failure")
         } catch (e: ApiFailure) { assertEquals(401, e.status) }
         assertNull(server.takeRequest().getHeader("Cookie"))
+    }
+
+    @Test fun loginLimitShowsDelayFromServer() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "37"))
+        try {
+            Api(origin, client).post("auth/login")
+            fail("Expected throttling")
+        } catch (e: ApiFailure) {
+            assertEquals(429, e.status)
+            assertTrue(e.message.orEmpty().contains("37 detik"))
+        }
+    }
+
+    private fun awaitText(text: String) {
+        ui.waitUntil(15000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun tap(text: String) {
+        awaitText(text)
+        ui.onNodeWithText(text).performScrollTo().performClick()
+    }
+
+    private fun enter(page: Page, records: String) {
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        server.enqueue(MockResponse().setBody("{}"))
+        server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
+        server.enqueue(MockResponse().setBody(records))
+        val model = AppModel { Api(it, client) }
+        ui.setContent { Peluang(model) }
+        ui.runOnIdle { model.login(origin, "member", "example") {} }
+        tap(page.title)
+        ui.waitUntil(15000) {
+            ui.onAllNodesWithText("Perbarui").fetchSemanticsNodes().isNotEmpty() && server.requestCount >= 4 && !model.busy
+        }
+        repeat(4) { server.takeRequest() }
+    }
+
+    @Test fun previewCanRetryAndRequiresExplicitSaveWithCorrections() {
+        enter(Page.Requests, "[]")
+        tap("Buat draf dengan AI")
+        val input = "300 kotak nasi untuk Bandung, tidak boleh dibagi"
+        ui.onNodeWithText("Ceritakan kebutuhan Anda").performTextInput(input)
+        server.enqueue(MockResponse().setBody("""{"status":"unavailable","draft":null,"explanation":"Coba nanti","can_retry":true}"""))
+        tap("Susun draf")
+        awaitText("Coba nanti")
+        ui.onNodeWithText(input).assertExists()
+        val draft = """{"category":"Katering","unit":"kotak","quantity":300,"splittable":false,"starts_at":"2030-01-12T01:00:00Z"}"""
+        server.enqueue(MockResponse().setBody("""{"status":"ok","draft":$draft,"questions":["Berapa anggarannya?"],"can_retry":false}"""))
+        tap("Coba lagi")
+        awaitText("Berapa anggarannya?")
+        ui.onNodeWithText("2030-01-12 08:00").assertExists()
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/api/v1/agent/extract", request.path)
+            assertEquals(input, JSONObject(request.body.readUtf8()).getString("message"))
+        }
+        assertEquals(6, server.requestCount)
+        ui.onNodeWithText("Jumlah").performTextReplacement("240")
+        val saved = JSONObject(draft).put("id", 43).put("status", "draft").put("quantity", 240)
+        server.enqueue(MockResponse().setBody(saved.toString()))
+        server.enqueue(MockResponse().setBody("[$saved]"))
+        tap("Simpan draf")
+        awaitText("Permintaan #43 · Draf")
+        val post = server.takeRequest()
+        assertEquals("/api/v1/requests", post.path)
+        val body = JSONObject(post.body.readUtf8())
+        assertEquals(240, body.getInt("quantity"))
+        assertFalse(body.getBoolean("splittable"))
+        assertTrue(body.isNull("budget_idr"))
+        assertFalse(body.has("message"))
+        ui.onNodeWithText("Terbitkan permintaan").assertIsNotEnabled()
+    }
+
+    @Test fun onlyActualToolStepsAreDisplayedWithoutSubmittingAProposal() {
+        val row = """{"id":4,"status":"published","unit":"kotak","quantity":300,"splittable":true}"""
+        enter(Page.Requests, "[$row]")
+        server.enqueue(MockResponse().setBody(row))
+        tap("Tinjau permintaan")
+        server.enqueue(MockResponse().setBody("""{"status":"ok","operation_id":"op-123","action":"no_candidates",
+            "steps":[{"tool":"search_candidates","result":"ok","alternative":false,"duration_ms":23}],
+            "candidates":[],"explanation":"Belum ada mitra.","questions":[]}"""))
+        tap("Analisis kebutuhan")
+        awaitText("Pencarian mitra · Berhasil · 23 ms")
+        ui.onNodeWithText("Belum ada mitra.").assertExists()
+        assertEquals("/api/v1/requests/4", server.takeRequest().path)
+        val turn = server.takeRequest()
+        assertEquals("/api/v1/agent/turn", turn.path)
+        assertEquals(4, JSONObject(turn.body.readUtf8()).getInt("request_id"))
+        assertEquals(6, server.requestCount)
+    }
+
+    private fun rental(owner: Boolean, returned: Boolean = false) = """
+        {"id":12,"status":"completed","request_id":8,"proposal_id":23,"version":1,
+         "category":"Tenda","region":"Bandung","unit":"hari","is_owner":$owner,"owner_id":4,
+         "starts_at":"2021-01-01T00:00:00Z","ends_at":"2021-01-02T00:00:00Z",
+         "tasks":[{"id":3,"status":"accepted","provider_id":2,"slot_id":5,"original_quantity":1,
+                   "quantity":1,"released":0,"has_open_incident":false,
+                   "returned_at":${if (returned) "\"2021-01-02T00:00:00Z\"" else "null"}}]}
+    """.trimIndent()
+
+    @Test fun rentalNeedsSeparateProviderConfirmationAfterAcceptance() {
+        val order = rental(owner = false)
+        enter(Page.Orders, "[$order]")
+        server.enqueue(MockResponse().setBody(order))
+        tap("Lihat pesanan #12")
+        tap("Catat pengembalian")
+        ui.onNodeWithText("Batal").performClick()
+        assertEquals(5, server.requestCount)
+        fun confirm() {
+            tap("Catat pengembalian")
+            ui.onNode(hasText("Catat pengembalian") and hasAnyAncestor(isDialog())).performClick()
+        }
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"Rental has not started"}"""))
+        confirm()
+        awaitText("Sewa belum dimulai. Perbarui pesanan setelah waktu mulai.")
+        ui.onNodeWithText("Pengembalian belum tercatat.").assertExists()
+        server.enqueue(MockResponse().setBody(rental(owner = false, returned = true)))
+        confirm()
+        awaitText("Dikembalikan 2021-01-02 07:00 WIB")
+        ui.onNodeWithText("Catat pengembalian").assertDoesNotExist()
+        assertEquals("/api/v1/orders/12", server.takeRequest().path)
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/api/v1/tasks/3/return", request.path)
+        }
+    }
+
+    @Test fun requesterCanSeeOutstandingRentalButCannotReturnIt() {
+        val order = rental(owner = true)
+        enter(Page.Orders, "[$order]")
+        server.enqueue(MockResponse().setBody(order))
+        tap("Lihat pesanan #12")
+        awaitText("Pengembalian belum tercatat.")
+        ui.onNodeWithText("Catat pengembalian").assertDoesNotExist()
     }
 
     @Test fun loginNavigateAndExpireSession() {

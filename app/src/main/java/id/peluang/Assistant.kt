@@ -172,6 +172,12 @@ private fun RequestAnalysis(model: AppModel) {
             Text("Total tawaran: ${rupiah(total)} (hemat ${rupiah(saved)})")
         }
     }
+    AnalyzeRequest(model, request, offer)
+}
+
+@Composable
+internal fun AnalyzeRequest(model: AppModel, request: JSONObject, offer: JSONObject? = null) {
+    val id = request.getLong("id")
     key(request, offer) {
         var result by remember { mutableStateOf<JSONObject?>(null) }
         var attempted by remember { mutableStateOf(false) }
@@ -190,7 +196,7 @@ private fun RequestAnalysis(model: AppModel) {
                 result = api.post("agent/turn", body)
             }
         }
-        result?.let { AnalysisResult(it, unit) }
+        result?.let { AnalysisResult(it, request.text("unit")) }
     }
 }
 
@@ -199,10 +205,27 @@ private fun AnalysisResult(result: JSONObject, unit: String) {
     val title = when {
         result.text("status") == "unavailable" -> "Bantuan AI tidak tersedia"
         !result.isNull("proposal_id") -> "Perbandingan harga pembagian #${result.getLong("proposal_id")}"
+        result.text("action") == "clarify" -> "Lengkapi kebutuhan"
+        result.text("action") == "no_candidates" -> "Belum ada penyedia yang cocok"
+        result.text("action") == "review" -> "Periksa kapasitas dan biaya"
         else -> "Hasil analisis"
     }
     Block(title) {
         Text(result.text("explanation"), modifier = announcement)
+        val steps = result.rows("steps")
+        if (steps.isNotEmpty()) {
+            Heading("Aktivitas asisten")
+            for (step in steps) {
+                val search = if (step.optBoolean("alternative")) "Pencarian alternatif" else "Pencarian mitra"
+                val outcome = when (step.text("result")) {
+                    "ok" -> "Berhasil"
+                    "limit" -> "Batas tercapai"
+                    else -> "Gagal"
+                }
+                Text("$search · $outcome · ${step.optLong("duration_ms")} ms")
+            }
+            Text("ID operasi: ${result.text("operation_id")}", style = MaterialTheme.typography.bodySmall)
+        }
         val questions = result.getJSONArray("questions")
         for (index in 0 until questions.length()) {
             key(index) { Text("${index + 1}. ${questions.getString(index)}") }
