@@ -46,6 +46,25 @@ def api(monkeypatch, tmp_path):
         yield client, sent, replies
 
 
+def test_hermes_does_not_forward_router_credentials_or_retry_elsewhere(api, monkeypatch):
+    client, sent, replies = api
+    monkeypatch.setenv("PELUANG_ASSISTANT", "hermes")
+    monkeypatch.setenv("HERMES_ORIGIN", "https://bridge.example.org:8443")
+    monkeypatch.setenv("HERMES_API_KEY", "bridge-test")
+    monkeypatch.delenv("HERMES_MODEL", raising=False)
+    replies.extend([{"quantity": 25}, 429, 429])
+    for expected in ["ok", "unavailable"]:
+        result = client.post(PATH, json={"message": "Butuh 25 kotak"}, headers=HEADERS).json()
+        assert result["status"] == expected
+        if expected == "ok":
+            assert result["draft"]["quantity"] == 25
+    assert len(sent) == 3
+    for req in sent:
+        assert str(req.url) == "https://bridge.example.org:8443/v1/chat/completions"
+        assert req.headers["authorization"] == "Bearer bridge-test"
+        assert json.loads(req.content)["model"] == "upstage/solar-mini-4-5:free"
+
+
 def test_review_is_a_request_draft_not_a_publication(api, caplog):
     client, sent, replies = api
     message = ("Butuh makanan halal di Bandung, 300 kotak, anggaran Rp2,9 juta. "

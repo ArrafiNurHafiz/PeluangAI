@@ -162,20 +162,21 @@ def _provider_settings(*, conversation=False):
         return (os.environ.get(name, values.get(name, default)) or "").strip()
 
     provider = setting("PELUANG_ASSISTANT", "9router")
-    if conversation and provider != "9router":
-        raise ValueError("Conversation requires 9Router")
-    if provider == "9router":
-        key = setting("NINEROUTER_API_KEY")
-        model = setting("NINEROUTER_MODEL", "cbai/deepseek-v4.1-flash")
-        origin = setting("NINEROUTER_ORIGIN")
-        if not origin and os.environ.get("VERCEL_ENV") in {"production", "preview"}:
-            raise ValueError("Vercel requires a hosted 9Router origin")
-        if origin:
-            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
-                raise ValueError("NINEROUTER_ORIGIN must be an HTTPS origin")
-            if urlsplit(origin).port == 0:
-                raise ValueError("Invalid 9Router port")
-        endpoint = (origin or "http://127.0.0.1:20128") + "/v1/chat/completions"
+    if provider in {"9router", "hermes"}:
+        if provider == "hermes":
+            prefix, default_model = "HERMES", "upstage/solar-mini-4-5:free"
+        else:
+            prefix, default_model = "NINEROUTER", "cbai/deepseek-v4.1-flash"
+        key = setting(f"{prefix}_API_KEY")
+        model = setting(f"{prefix}_MODEL", default_model)
+        origin = setting(f"{prefix}_ORIGIN")
+        if not origin and provider == "9router" and os.environ.get("VERCEL_ENV") not in {"production", "preview"}:
+            origin = "http://127.0.0.1:20128"
+        elif not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin) or urlsplit(origin).port == 0:
+            raise ValueError(f"{prefix}_ORIGIN must be an HTTPS origin")
+        endpoint = origin + "/v1/chat/completions"
+    elif conversation:
+        raise ValueError("Conversation requires 9Router or Hermes")
     elif provider == "tokenhub":
         key = setting("TOKENHUB_API_KEY")
         model = setting("TOKENHUB_MODEL", "step-5")
@@ -279,7 +280,7 @@ async def _run_chat(tools: TurnTools, missing: list[str], key: str, model: str, 
     search = tools.active and provider == "9router"
     facts = {"missing": missing}
     if not search:
-        # TokenHub uses local retrieval; unpublished requests need no search.
+        # Only the backend can access supplier data. Hermes never receives tools.
         facts["count"] = tools.search_candidates()["count"] if tools.active else 0
     messages = [
         {"role": "system", "content": (

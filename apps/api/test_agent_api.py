@@ -217,11 +217,13 @@ def chat_reply(**fields):
     "https://router.example.org/api", "https://router.example.org?debug=1",
     "https://router.example.org:99999", "https://router.example.org:0",
 ])
-def test_hosted_router_sends_credentials_only_to_https_origin(client, monkeypatch, origin):
+@pytest.mark.parametrize("provider,prefix", [("9router", "NINEROUTER"), ("hermes", "HERMES")])
+def test_hosted_router_sends_credentials_only_to_https_origin(client, monkeypatch, origin, provider, prefix):
     http, _ = client
     monkeypatch.setenv("VERCEL_ENV", "production")
-    monkeypatch.setenv("NINEROUTER_ORIGIN", origin)
-    monkeypatch.setenv("NINEROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("PELUANG_ASSISTANT", provider)
+    monkeypatch.setenv(f"{prefix}_ORIGIN", origin)
+    monkeypatch.setenv(f"{prefix}_API_KEY", "test-key")
     sent = []
 
     async def handle(transport, request):
@@ -515,15 +517,19 @@ def test_router_tool_failure_and_empty_search_are_distinct(client, router_transp
     assert empty["explanation"] == agent_api.ADVICE["no_candidates"] and empty["steps"][0]["result"] == "ok"
 
 
-def test_tokenhub_published_search_stays_local(client, router_transport, monkeypatch):
+@pytest.mark.parametrize("provider", ["tokenhub", "hermes"])
+def test_published_search_stays_local_without_model_tools(client, router_transport, monkeypatch, provider):
     http, db = client
     db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published")
-    monkeypatch.setenv("PELUANG_ASSISTANT", "tokenhub")
+    monkeypatch.setenv("PELUANG_ASSISTANT", provider)
     monkeypatch.setenv("TOKENHUB_API_KEY", "test-tokenhub")
+    monkeypatch.setenv("HERMES_ORIGIN", "https://bridge.example.org:8443")
+    monkeypatch.setenv("HERMES_API_KEY", "test-hermes")
     monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [])
     sent = []
 
     async def handle(transport, request):
+        assert request.headers["authorization"] == f"Bearer test-{provider}"
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"choices": [chat_reply(missing=[], advice="no_candidates")]})
 

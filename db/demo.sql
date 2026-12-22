@@ -27,6 +27,8 @@ FROM users;
 INSERT INTO interests (request_id, user_id, slot_id)
 SELECT id, 2, 2 FROM requests WHERE owner_id = 1;
 
+\ir demo_accounts.sql
+
 GRANT USAGE ON SCHEMA peluang_demo TO :"runtime";
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA peluang_demo TO :"runtime";
 GRANT DELETE ON sessions, interests TO :"runtime";
