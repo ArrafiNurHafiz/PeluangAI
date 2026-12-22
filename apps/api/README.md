@@ -2,7 +2,7 @@
 
 API menyediakan autentikasi, aset bersama, profil, slot, kebutuhan, minat, usulan, persetujuan, konfirmasi, tugas, insiden dan asisten AI. Jalur operasional dan integrasi eksternal memerlukan pengujian serta konfigurasi sebelum digunakan. `allocation.py` adalah kalkulasi mandiri; konfirmasi menggunakan aturan transaksi pada `planning.py`.
 
-Untuk hosting Vercel gunakan [panduan cabang Android](../../README.md#hosting-di-vercel) dan database eksternal. Instalasi lokal di bawah hanya untuk pengembangan atau jaringan privat.
+Untuk hosting Vercel gunakan [panduan hosting API](../../README.md#hosting-di-vercel) dan database eksternal. Instalasi lokal di bawah hanya untuk pengembangan atau jaringan privat.
 
 ## Instalasi persisten lokal
 

@@ -1,6 +1,6 @@
-# PeluangAI — API untuk Android
+# PeluangAI — Android dan API
 
-Cabang `backend-android` hanya berisi server. Antarmuka dibuat di aplikasi Android native, tanpa WebView, Next.js, atau Node.js. HP mengakses FastAPI melalui HTTPS. PostgreSQL dan kredensial layanan AI tetap di server; aplikasi memerlukan koneksi ke server.
+PeluangAI membantu pemesan membagi satu pesanan ke beberapa usaha sesuai kapasitas, jadwal, dan anggaran. [Aplikasi Android native](app/) mengakses [API FastAPI](apps/api/) melalui HTTPS. PostgreSQL dan kredensial layanan AI tetap di server; aplikasi memerlukan koneksi ke server.
 
 API menangani akun, kapasitas UMKM, kebutuhan, minat, pembagian pesanan, tawaran harga, persetujuan setiap pihak, konfirmasi, tugas, insiden, dan asisten AI. Hanya pemesan yang boleh mengonfirmasi setelah semua pihak menyetujui versi yang sama.
 
@@ -9,7 +9,7 @@ API menangani akun, kapasitas UMKM, kebutuhan, minat, pembagian pesanan, tawaran
 Android memanggil API Vercel. API menghubungi PostgreSQL eksternal untuk data dan 9Router di VPS untuk AI. Laptop pengembang tidak perlu menyala. Jangan menaruh kredensial database atau VPS di aplikasi Android.
 
 1. Siapkan PostgreSQL eksternal yang dapat diakses melalui TLS. Dari komputer operator tepercaya, ikuti [setup manual](apps/api/README.md#prasyarat-dan-setup-manual-dengan-database-eksternal) untuk migrasi `db/001` hingga `007` pada database kosong dan pembuatan admin. Jika sudah sampai `005`, jalankan hanya `006` dan `007`. Jangan menjalankan migrasi dari setiap permintaan atau build. Gunakan role aplikasi berizin terbatas untuk runtime.
-2. Impor cabang `backend-android` di [Vercel](https://vercel.com/docs/frameworks/backend/fastapi). Pilih **Root Directory `apps/api`** dan **FastAPI**. Gunakan pengaturan build bawaan. `server:app` memuat seluruh router. Nginx dan `./peluang` tidak digunakan di Vercel.
+2. Impor cabang `main` di [Vercel](https://vercel.com/docs/frameworks/backend/fastapi). Pilih **Root Directory `apps/api`** dan **FastAPI**. Gunakan pengaturan build bawaan. `server:app` memuat seluruh router. Nginx dan `./peluang` tidak digunakan di Vercel.
 3. Atur variabel lingkungan server: `DATABASE_URL` (URL PostgreSQL dengan TLS), `PUBLIC_ORIGIN` (misalnya `https://peluang-api.vercel.app`, tanpa path atau garis miring akhir) dan `PELUANG_CONTEXT_KEY` (buat sekali dengan `openssl rand -hex 32`, simpan sebagai rahasia yang sama untuk semua instance). Gunakan database dan kunci terpisah untuk preview.
 4. Untuk AI, atur `PELUANG_ASSISTANT=9router`, `NINEROUTER_API_KEY`, `NINEROUTER_MODEL=cbai/deepseek-v4.1-flash` dan `NINEROUTER_ORIGIN` sesuai VPS. Jika endpoint adalah `https://router.example.org/v1/chat/completions`, isikan hanya `https://router.example.org`. Gunakan HTTPS terautentikasi dan jangan publikasikan panel admin. Tanpa origin VPS di production/preview, AI dilaporkan tidak tersedia. Atur waktu eksekusi fungsi lebih dari 45 detik.
 5. API membatasi login lintas instance melalui PostgreSQL. Tambahkan Vercel Firewall di depan `/api/v1/auth/login` untuk menahan lonjakan sebelum mencapai fungsi. Deploy ulang setelah mengubah konfigurasi. Pastikan domain produksi sama persis dengan `PUBLIC_ORIGIN`.
@@ -18,11 +18,11 @@ Setelah deploy, periksa `GET https://<domain>/api/v1/ready` dan `GET https://<do
 
 ## Menyambungkan APK Android
 
-Gunakan nilai `PUBLIC_ORIGIN` yang sama di Vercel dan saat membangun aplikasi di cabang `frontend`: origin HTTPS huruf kecil, tanpa `/api/v1`, garis miring akhir atau port default. Setelah mengekspor `PUBLIC_ORIGIN`, jalankan `./gradlew :app:assembleDebug` di cabang Android. Untuk GitHub Actions gunakan **Settings → Secrets and variables → Actions → Variables → PUBLIC_ORIGIN**. Hanya alamat publik ini yang masuk ke APK. Klien menambahkan `/api/v1/` sendiri dan mengirim origin yang sama saat login. Jika variabel kosong, masukkan alamat server sekali pada layar masuk.
+Gunakan nilai `PUBLIC_ORIGIN` yang sama di Vercel dan saat membangun aplikasi: origin HTTPS huruf kecil, tanpa `/api/v1`, garis miring akhir atau port default. Dengan JDK 21 dan Android SDK 35, ekspor `PUBLIC_ORIGIN` lalu jalankan `./gradlew :app:assembleDebug` dari akar repositori. Untuk GitHub Actions gunakan **Settings → Secrets and variables → Actions → Variables → PUBLIC_ORIGIN**. Hanya alamat publik ini yang masuk ke APK. Klien menambahkan `/api/v1/` sendiri dan mengirim origin yang sama saat login. Jika variabel kosong, masukkan alamat server sekali pada layar masuk.
 
 ### Masuk demo tanpa sandi
 
-1. Setelah memasang database utama, jalankan sekali dari akar cabang backend dengan akun migrasi: `psql "$MIGRATION_DATABASE_URL" -X -v runtime=peluang_app -f db/demo.sql`. Sesuaikan `runtime` dengan nama role aplikasi di `DATABASE_URL`. Skrip membuat skema baru `peluang_demo` dengan contoh katering dan peluang di Bandung. Tidak menimpa skema yang sudah ada.
+1. Setelah memasang database utama, jalankan sekali dari akar repositori dengan akun migrasi: `psql "$MIGRATION_DATABASE_URL" -X -v runtime=peluang_app -f db/demo.sql`. Sesuaikan `runtime` dengan nama role aplikasi di `DATABASE_URL`. Skrip membuat skema baru `peluang_demo` dengan contoh katering dan peluang di Bandung. Tidak menimpa skema yang sudah ada.
 2. Atur `PELUANG_DEMO=1` di **lingkungan server** untuk presentasi, lalu deploy ulang. Batasi akses dan penggunaan AI selama presentasi karena semua pengunjung dapat memakai sesi ini. Nonaktifkan dengan `PELUANG_DEMO=0` dan deploy ulang. Login akun biasa tidak berubah.
 3. Ketuk **Masuk demo**. Aplikasi mengirim `POST /api/v1/auth/guest` dengan `{}`. Sesi berlaku 30 menit, tidak memiliki akses admin, dan bisa diakhiri lewat **Keluar**. Semua tamu berbagi data latihan yang tersimpan setelah logout. Jangan gunakan data pribadi. Contoh permintaan terbit memiliki tenggat 21 hari sejak pemasangan.
 
