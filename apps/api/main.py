@@ -2,7 +2,7 @@ import hashlib
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 
 import psycopg
@@ -79,8 +79,13 @@ class Login(BaseModel):
     password: CurrentPassword
 
 
+DemoUsername = Literal["demo", "panitia", "dapur_melati", "dapur_sari", "dapur_rasa",
+                       "dapur_nusa", "dapur_laras", "dapur_jaya"]
+
+
 class GuestLogin(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    username: DemoUsername = "demo"
 
 
 class UserCreate(BaseModel):
@@ -147,11 +152,11 @@ def current_user(
             raise HTTPException(status_code=401, detail="Authentication required")
         _use_demo_schema(db)
     row = db.execute(
-        "SELECT u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id "
+        "SELECT u.username, u.is_admin, u.password_hash = '!' AS guest FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token_hash = %s AND s.expires_at > now()",
         (hashlib.sha256(token.encode()).digest(),),
     ).fetchone()
-    if row is None or (demo and (row["is_admin"] or row["username"] != "demo")):
+    if row is None or (demo and (row["is_admin"] or not row["guest"] or row["username"] not in get_args(DemoUsername))):
         raise HTTPException(status_code=401, detail="Authentication required")
     return User(**row)
 
@@ -256,8 +261,8 @@ def guest_login(payload: GuestLogin, request: Request, response: Response, db: D
     _use_demo_schema(db)
     row = db.execute("""
         SELECT id, username, is_admin, password_hash FROM users
-        WHERE username = 'demo' AND NOT is_admin AND password_hash = '!'
-    """).fetchone()
+        WHERE username = %s AND NOT is_admin AND password_hash = '!'
+    """, (payload.username,)).fetchone()
     if not row:
         raise HTTPException(status_code=503, detail="Demo not ready")
     db.execute("DELETE FROM sessions WHERE user_id = %s AND expires_at <= now()", (row["id"],))

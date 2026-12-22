@@ -51,7 +51,7 @@ def participants(monkeypatch):
         yield clients, db
 
 
-def test_guest_cannot_access_real_data_or_choose_an_account(participants, monkeypatch):
+def test_guest_cannot_access_real_data_or_choose_an_unlisted_account(participants, monkeypatch):
     clients, db = participants
     path = '/api/v1/auth/guest'
     monkeypatch.delenv('PELUANG_DEMO', raising=False)
@@ -63,6 +63,8 @@ def test_guest_cannot_access_real_data_or_choose_an_account(participants, monkey
         assert guest.post(path, json={}).status_code == 503
         assert guest.get('/api/v1/auth/me').status_code == 401
         assert guest.post(path, json={'username': 'admin'}).status_code == 422
+        assert guest.post(path, json={'username': 'buyer'}).status_code == 422
+        assert guest.post(path, json={'username': 'panitia', 'is_admin': True}).status_code == 422
         assert guest.post(path, json={}, headers={'Origin': 'https://wrong.example'}).status_code == 403
         assert clients['admin'].post(path, json={}).status_code == 409
         assert clients['admin'].get('/api/v1/auth/me').json()['is_admin']
@@ -74,7 +76,11 @@ def test_guest_cannot_access_real_data_or_choose_an_account(participants, monkey
                 db.execute(sql.SQL('SET LOCAL search_path TO {}').format(namespace))
                 for migration in sorted((Path(__file__).resolve().parents[2] / 'db').glob('[0-9][0-9][0-9]_*.sql')):
                     db.execute(migration.read_text())
-                db.execute("INSERT INTO users(username,password_hash) VALUES ('demo','!')")
+                db.execute("INSERT INTO users(username,password_hash) VALUES ('demo','!'), ('dapur_melati','!')")
+                seed = (Path(__file__).resolve().parents[2] / 'db/demo_accounts.sql').read_text()
+                for _ in range(2):
+                    db.execute(seed.replace('SET LOCAL search_path TO peluang_demo;', f'SET LOCAL search_path TO {schema};'))
+                assert db.execute('SELECT count(*) FROM requests').fetchone() == (1,)
             response = guest.post(path, json={})
             assert response.json() == {'username': 'demo', 'is_admin': False}
             assert 'Max-Age=1800' in response.headers['set-cookie']
@@ -92,6 +98,29 @@ def test_guest_cannot_access_real_data_or_choose_an_account(participants, monkey
             guest.cookies.set(main.SESSION_COOKIE, token)
             assert guest.get('/api/v1/auth/me').status_code == 401
             assert clients['buyer'].get('/api/v1/auth/me').json()['username'] == 'buyer'
+
+            with ExitStack() as stack:
+                guests = {}
+                for name in ('panitia', 'dapur_sari', 'dapur_rasa', 'dapur_nusa', 'dapur_laras', 'dapur_jaya', 'dapur_melati'):
+                    client = stack.enter_context(TestClient(app, base_url=ORIGIN, headers=HEADERS))
+                    assert client.post(path, json={'username': name}).json() == {'username': name, 'is_admin': False}
+                    guests[name] = client
+                for name, client in guests.items():
+                    assert client.get('/api/v1/auth/me').json()['username'] == name
+                    if name != 'panitia':
+                        assert client.get('/api/v1/requests').json() == []
+                buyer = guests['panitia']
+                request, = buyer.get('/api/v1/requests').json()
+                plan = buyer.post(f"/api/v1/requests/{request['id']}/proposals").json()
+                assert sorted(a['quantity'] for a in plan['allocations']) == [100, 150, 150]
+                proposal = f"/api/v1/proposals/{plan['id']}"
+                assert guests['dapur_jaya'].post(proposal + '/decision', json={'approved': True}).status_code in (403, 404)
+                for name in ('panitia', 'dapur_sari', 'dapur_rasa', 'dapur_nusa'):
+                    assert guests[name].post(proposal + '/decision', json={'approved': True}).status_code == 200
+                assert buyer.post(proposal + '/confirm', headers={'Idempotency-Key': 'demo-confirm'}).json()['order_id']
+                db.execute(sql.SQL("UPDATE {}.users SET is_admin=true WHERE username='dapur_sari'").format(namespace))
+                assert guests['dapur_sari'].get('/api/v1/auth/me').status_code == 401
+                assert guests['dapur_nusa'].get('/api/v1/auth/me').status_code == 200
         finally:
             db.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(namespace))
 

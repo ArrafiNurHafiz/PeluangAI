@@ -30,7 +30,8 @@ prepare() {
   dependencies
 }
 
-dependencies() {
+dependencies() (
+  cd "$api"
   unset TOKENHUB_API_KEY GOOGLE_API_KEY GEMINI_API_KEY NINEROUTER_API_KEY DATABASE_URL
   if command -v uv >/dev/null; then
     if [[ ! -x $api/.venv/bin/python ]]; then uv venv --python 3.13 "$api/.venv"; fi
@@ -39,7 +40,7 @@ dependencies() {
     if [[ ! -x $api/.venv/bin/python ]]; then python3 -m venv "$api/.venv"; fi
     "$api/.venv/bin/python" -m pip install -r "$api/requirements.txt"
   fi
-}
+)
 
 database() {
   [[ -s $state/app-password && -s $state/postgres-password ]] || fail 'Jalankan ./peluang setup terlebih dahulu.'
