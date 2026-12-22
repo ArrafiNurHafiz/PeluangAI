@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {"title": "PeluangAI — alur P0", "output": "docs/arsitektur/arsitektur.html", "quality_profile": "showcase", "feedback_links": false},
+  "layout": {"mode": "auto"},
+  "components": [
+    {"id":"users", "type":"external", "label":"Pengguna", "sublabel":"Pemesan dan penyedia"},
+    {"id":"gateway", "type":"security", "label":"Nginx privat", "sublabel":"TLS dan batas login"},
+    {"id":"web", "type":"frontend", "label":"Web Next.js", "sublabel":"Profil dan keputusan"},
+    {"id":"api", "type":"backend", "label":"FastAPI", "sublabel":"Sesi dan otorisasi"},
+    {"id":"domain", "type":"backend", "label":"Aturan domain", "sublabel":"Alokasi, tawaran, transaksi"},
+    {"id":"db", "type":"database", "label":"PostgreSQL", "sublabel":"Pesanan dan reservasi"},
+    {"id":"agent", "type":"backend", "label":"Asisten", "sublabel":"Alat terbatas"},
+    {"id":"tencent", "type":"external", "label":"Tencent TokenHub", "sublabel":"HY4 atau Step 5"},
+    {"id":"model", "type":"external", "label":"Gemini", "sublabel":"Langsung via ADK"},
+    {"id":"router", "type":"backend", "label":"9Router lokal", "sublabel":"Chat Completions"},
+    {"id":"provider", "type":"external", "label":"DeepSeek V4.1 Flash", "sublabel":"Obrolan, draf, tawaran"}
+  ],
+  "connections": [
+    {"id":"user-gateway", "from":"users", "to":"gateway", "label":"HTTPS"},
+    {"id":"gateway-web", "from":"gateway", "to":"web", "label":"Halaman"},
+    {"id":"gateway-api", "from":"gateway", "to":"api", "label":"/api/v1"},
+    {"id":"api-domain", "from":"api", "to":"domain", "label":"Hak diverifikasi"},
+    {"id":"domain-db", "from":"domain", "to":"db", "label":"Transaksi"},
+    {"id":"api-agent", "from":"api", "to":"agent", "label":"Konteks minimum"},
+    {"id":"agent-tencent", "from":"agent", "to":"tencent", "label":"Opsional"},
+    {"id":"agent-model", "from":"agent", "to":"model", "label":"Opsional"},
+    {"id":"agent-router", "from":"agent", "to":"router", "label":"Bawaan"},
+    {"id":"router-provider", "from":"router", "to":"provider", "label":"Model pilihan"},
+    {"id":"agent-domain", "from":"agent", "to":"domain", "label":"Alat dibatasi"}
+  ],
+  "cards": [
+    {"dot":"rose", "title":"Batas akses", "items":["Autentikasi untuk jaringan privat", "Autentikasi publik belum dirancang"]},
+    {"dot":"cyan", "title":"Asisten", "items":["Satu penyedia per permintaan", "Tidak ada peralihan saat gagal"]}
+  ]
+}

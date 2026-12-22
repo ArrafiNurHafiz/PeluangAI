@@ -1,0 +1,94 @@
+.workspace {
+  --panel-radius:var(--radius);
+  --inset:clamp(18px,2.2vw,26px);
+  min-height:100svh;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+  caret-color:var(--accent);
+}
+.workspace .icon:not(.brand *, .menu-toggle *) { width:18px; height:18px }
+.entry { min-height:100svh; display:grid; grid-template-columns:48fr 52fr; padding:18px }
+.entry-art {
+  border-radius:28px;
+  padding:clamp(32px,4vw,80px);
+  color:var(--white);
+  background:linear-gradient(180deg,#111c1366,transparent 35%,#071c14de 94%),url('/visual/sate.webp') center 35% / cover;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:200px;
+}
+.entry-message p { max-width:15ch; font:500 clamp(38px,4.15vw,72px)/1.04 var(--headline); letter-spacing:-.04em; text-wrap:balance }
+.entry-message div { margin-top:18px; max-width:40ch; font-size:clamp(15px,1.25vw,19px); text-wrap:pretty }
+.entry-side { position:relative; min-width:0; padding:96px 32px 64px; display:flex; flex-direction:column; align-items:center; justify-content:center }
+.entry-side .login-content { width:min(420px,100%) }
+.entry-tools { position:absolute; inset:14px 30px auto; display:flex; align-items:center; justify-content:space-between }
+.entry-tools .text-button { color:var(--body) }
+.entry-tools .icon:first-child { flex:none }
+.entry-tools .text-button .icon { transform:rotate(180deg) }
+.desk .mast { background:var(--surface) }
+.desk-bar { width:min(1192px,calc(100% - 40px)); gap:8px }
+.desk-bar .brand { margin-right:auto }
+.task-nav { display:flex; gap:2px; align-items:center; margin-right:auto }
+.task-nav button,.desk-account { display:flex; align-items:center; justify-content:center; min-height:44px; font:500 14px/1.3 var(--sans); color:var(--body); gap:7px; border-radius:var(--pill); padding:0 13px }
+.task-nav button:hover { background:var(--hover) }
+.task-nav button[aria-label='Asisten AI'] { color:var(--accent); font-weight:600 }
+.task-nav button[aria-current] { color:var(--accent); background:var(--tint); font-weight:600 }
+.desk-account { padding:0; min-width:44px }
+.identity-mark { display:grid; place-items:center; width:36px; height:36px; background:var(--apricot); color:var(--ink); font-weight:700; border-radius:50% }
+.desk-account:hover .identity-mark { box-shadow:0 0 0 3px var(--tint) }
+.desk-page { width:min(1120px,calc(100% - 2 * var(--gutter))); margin:auto; padding-block:clamp(28px,4vw,54px) 90px }
+.content { min-width:0; font-size:15px }
+.content + .content { margin-top:32px }
+.content h1 { font:500 clamp(32px,3.3vw,44px)/1.12 var(--headline); letter-spacing:-.035em }
+.content h2 { font:500 23px/1.24 var(--headline); letter-spacing:-.02em }
+.content h3 { font:600 16px/1.4 var(--sans); letter-spacing:-.01em }
+.content p { color:var(--body); text-wrap:pretty }
+.content .lead { margin:9px 0 26px; font-size:16px; color:var(--muted); max-width:68ch }
+.content :is(.preview-form,.product-item,[id]), .desk-page :is(button, a, input, select, textarea, summary) { scroll-margin-block:calc(var(--bar) + 16px) 100px }
+.content .section-head { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:28px }
+.section-head .lead { margin-bottom:0 }
+.content .actions { gap:10px; margin-top:16px }
+.content .refresh { flex-shrink:0; font-size:13px }
+.preview-form, .product-item, .empty-state { margin-top:20px; padding:var(--inset); border-radius:var(--panel-radius); border:1px solid var(--line); background:var(--surface) }
+.status-tag { display:inline-flex; align-items:center; width:fit-content; font:600 12px/1.5 var(--sans); padding:4px 10px; border-radius:var(--pill); color:var(--link); background:color-mix(in srgb,currentColor 9%,var(--surface)) }
+.status-tag[data-tone='good'] { color:var(--success) }
+.status-tag[data-tone='warn'] { color:var(--warning) }
+.status-tag[data-tone='error'] { color:var(--error) }
+@media (width < 1140px) {
+  .task-nav button { padding-inline:10px; font-size:13px }
+  .task-nav button:not([aria-label='Asisten AI']) .icon { display:none }
+}
+@media (width < 1018px) {
+  .task-nav { position:fixed; bottom:0; inset-inline:0; background:var(--surface); border-top:1px solid var(--line); gap:0; padding:6px 0 calc(6px + env(safe-area-inset-bottom)); box-shadow:0 -2px 24px #15392806 }
+  .task-nav button { flex:1; padding:0; min-width:0; min-height:54px; flex-direction:column; gap:5px; font-size:clamp(10px,2.75vw,13px); border-radius:12px }
+  .task-nav button:not([aria-label='Asisten AI']) .icon, .workspace .task-nav .icon { width:21px; height:21px; display:block }
+  .task-nav button[aria-current] { background:none }
+  .task-nav button[aria-current] .icon { outline:5px solid var(--tint); background:var(--tint); border-radius:6px }
+  .desk-page { padding-bottom:calc(104px + env(safe-area-inset-bottom)) }
+  .entry { padding:10px; grid-template-columns:42fr 58fr }
+}
+@media (width < 802px) {
+  .entry { display:block; padding:0 }
+  .entry-art { border-radius:0; min-height:148px; justify-content:center; padding:0 var(--gutter); background-position:center 32%; background-image:linear-gradient(90deg,#0f291ce8,transparent 98%),url('/visual/sate.webp') }
+  .entry-message { display:none }
+  .entry-side { padding:24px var(--gutter) 42px }
+  .entry-tools { width:min(420px,100%); position:static; margin-bottom:24px }
+  .desk-bar { width:calc(100% - 2 * var(--gutter)); gap:2px }
+}
+@media (width < 540px) {
+  .workspace { --inset:16px }
+  .content .section-head { margin-bottom:18px; gap:4px }
+  .content .lead { font-size:14px }
+  .desk-bar { width:calc(100% - 20px) }
+  .desk-bar .brand { padding-left:4px }
+  .desk-bar .brand span { display:none }
+  .desk-bar .theme-options { margin-left:auto }
+  .entry-art { min-height:110px }
+  .entry-side { padding-top:10px }
+  .entry-tools { margin-bottom:14px }
+}
+@media (width < 375px) {
+  .desk-bar { width:calc(100% - 8px); gap:0 }
+}

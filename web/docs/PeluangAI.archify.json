@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "diagram_type": "explainer",
+  "meta": {
+    "title": "Satu pesanan, tiga dapur.",
+    "id": "peluangai",
+    "locale": "id",
+    "style": "editorial",
+    "output": "PeluangAI.html",
+    "feedback_links": false
+  },
+  "answer": {
+    "summary": "PeluangAI membantu usaha kecil menerima pesanan besar bersama. Setiap dapur bisa mengambil bagian sesuai kemampuannya.",
+    "scope": "Ilustrasi pemesanan katering",
+    "span": 12
+  },
+  "panels": [
+    {
+      "id": "cerita",
+      "title": "“Bu, bisa buat 300 nasi kotak?”",
+      "span": 12,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Rani mengurus konsumsi acara kampus di Bandung. Ia butuh **300 nasi kotak ayam bakar** sebelum pukul 10 pagi. Uangnya Rp6.900.000, termasuk ongkir.",
+          "id": "prose-b962379cf470"
+        },
+        {
+          "type": "prose",
+          "text": "Bu Siti menjawab, “Pagi itu saya cuma bisa buat 100, Kak.” Kalau harus memasak semuanya sendiri, Bu Siti terpaksa menolak. Rani pun harus mencari katering lain.",
+          "id": "prose-7e428bf4d14b"
+        },
+        {
+          "type": "prose",
+          "text": "**Bagaimana kalau Bu Siti tetap memasak 100 kotak?** Di PeluangAI, Rani bisa mengizinkan dapur lain ikut menyiapkan 200 sisanya.",
+          "id": "prose-caae21bd82e6"
+        }
+      ]
+    },
+    {
+      "id": "hitungan",
+      "title": "Siapa yang membuat 200 kotak sisanya?",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Rani menulis menu, anggaran, dan waktu pengiriman satu kali. Bu Ani dan Bu Rina tertarik ikut. Ketiga dapur bisa menyiapkan menu yang sama dan mengantar tepat waktu.",
+          "id": "prose-ac1451fc96df"
+        },
+        {
+          "type": "comparison",
+          "labelColumn": "Dapur",
+          "columns": [
+            "Jumlah × harga",
+            "Subtotal"
+          ],
+          "rows": [
+            {
+              "label": "Bu Siti",
+              "cells": [
+                {
+                  "text": "100 × Rp20.000"
+                },
+                {
+                  "text": "Rp2.000.000"
+                }
+              ],
+              "id": "row-2ab2a3f6e602"
+            },
+            {
+              "label": "Bu Ani",
+              "cells": [
+                {
+                  "text": "120 × Rp21.000"
+                },
+                {
+                  "text": "Rp2.520.000"
+                }
+              ],
+              "id": "row-14b820b0fa9c"
+            },
+            {
+              "label": "Bu Rina",
+              "cells": [
+                {
+                  "text": "80 × Rp22.000"
+                },
+                {
+                  "text": "Rp1.760.000"
+                }
+              ],
+              "id": "row-03c42acc70ed"
+            },
+            {
+              "label": "Total",
+              "cells": [
+                {
+                  "text": "300 kotak"
+                },
+                {
+                  "text": "Rp6.280.000"
+                }
+              ],
+              "id": "row-c6c3d45e709b"
+            }
+          ],
+          "id": "comparison-809642ff4fae"
+        },
+        {
+          "type": "prose",
+          "text": "Ketiga dapur bisa memenuhi pesanan. Dari anggaran Rani, masih tersisa **Rp620.000**.",
+          "id": "prose-68dbbfe9f971"
+        }
+      ]
+    },
+    {
+      "id": "sepakat",
+      "title": "Dari usulan sampai makan siang",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "steps",
+          "id": "langkah",
+          "items": [
+            {
+              "id": "tinjau",
+              "text": "Semua mengecek bagiannya.",
+              "detail": "Rani melihat total biaya. Tiap dapur boleh menerima atau menolak jumlah, harga, dan jadwal yang diusulkan."
+            },
+            {
+              "id": "pesan",
+              "text": "Rani mengonfirmasi setelah semua setuju.",
+              "detail": "Aplikasi mengecek ulang apakah ketiga dapur masih punya waktu dan kapasitas untuk memasak."
+            },
+            {
+              "id": "terima",
+              "text": "Rani memeriksa hasilnya.",
+              "detail": "Ia bisa meminta perbaikan. Pesanan selesai setelah Rani menerima bagian dari setiap dapur."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kendala",
+      "title": "Kalau satu dapur batal ikut?",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Misalnya, sebelum pesanan dikonfirmasi, Bu Ani mundur. Bu Siti dan Bu Rina masih sanggup membuat 100 dan 80 kotak.",
+          "id": "prose-0dac6ce7992e"
+        },
+        {
+          "type": "prose",
+          "text": "**Masih kurang 120 kotak.** Tiga dapur lain berminat, tetapi belum ada yang cocok. Ini alasannya.",
+          "id": "prose-46bd9ee9db0d"
+        },
+        {
+          "type": "comparison",
+          "labelColumn": "Tawaran lain",
+          "columns": [
+            "Apa yang tidak cocok?"
+          ],
+          "rows": [
+            {
+              "label": "Ayam goreng",
+              "cells": [
+                {
+                  "text": "Rani memesan ayam bakar. Aplikasi tidak boleh mengganti menunya sendiri."
+                }
+              ],
+              "id": "row-0c5bc92fec90"
+            },
+            {
+              "label": "Siap pukul 12",
+              "cells": [
+                {
+                  "text": "Terlambat untuk acara Rani. Makanan harus tiba sebelum pukul 10."
+                }
+              ],
+              "id": "row-dad847f6d5a2"
+            },
+            {
+              "label": "Rp27.000 per kotak",
+              "cells": [
+                {
+                  "text": "Menu dan waktunya cocok, tetapi total tiga dapur jadi Rp7.000.000. Kurang Rp100.000."
+                }
+              ],
+              "id": "row-3d669037bdb7"
+            }
+          ],
+          "id": "comparison-12e75bdf3b37"
+        }
+      ]
+    },
+    {
+      "id": "keputusan",
+      "title": "Apa yang bisa Rani lakukan?",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**Pesanan belum bisa dikonfirmasi.** Rani bisa menunggu dapur lain yang sesuai. Kalau pembagiannya berubah, semua pihak harus menyetujui usulan baru.",
+          "id": "prose-c8b843e70ee9"
+        },
+        {
+          "type": "prose",
+          "text": "Kalau Rani ingin memesan dari satu dapur saja, ia bisa memilih sejak awal agar pesanan tidak dibagi. Dapur itu harus sanggup membuat 300 kotak.",
+          "id": "prose-950abc803d52"
+        }
+      ]
+    },
+    {
+      "id": "asisten",
+      "title": "Apa yang dibantu AI?",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "**Sudah bisa dicoba.** Saat Rani lupa mengisi jumlah pesanan, asisten AI bertanya, “Berapa kotak yang dibutuhkan?” Setelah permintaan terbit, asisten menunjukkan dapur yang berminat dan memenuhi syarat.",
+          "id": "prose-2d4d0507c672"
+        },
+        {
+          "type": "prose",
+          "text": "Aplikasi menghitung biaya dari tarif tiap dapur. **Hanya Rani dan pemilik dapur yang bisa menyetujui pesanan.**",
+          "id": "prose-79989f6b87b3"
+        }
+      ]
+    },
+    {
+      "id": "ide",
+      "title": "Bagaimana kalau bisa menawar?",
+      "span": 6,
+      "blocks": [
+        {
+          "type": "prose",
+          "text": "Dapur yang meminta Rp27.000 per kotak bisa memilih **Tawarkan harga baru** di menu Pembagian. Rani bisa meminta AI membandingkan biayanya.",
+          "id": "prose-e04713a93c3c"
+        },
+        {
+          "type": "prose",
+          "text": "“Kalau pesan 120 kotak, bisa Rp26.000 per kotak, Kak. Tetap ayam bakar.”",
+          "id": "prose-a407b86e5ccb"
+        },
+        {
+          "type": "prose",
+          "text": "Rani hemat Rp120.000. Totalnya turun dari Rp7.000.000 menjadi **Rp6.880.000**. Masih tersisa Rp20.000. Rani dan semua dapur perlu menyetujui versi baru.",
+          "id": "prose-4c9621f380f5"
+        }
+      ]
+    },
+    {
+      "id": "diskusi",
+      "title": "Kalau kamu jadi Rani…",
+      "span": 12,
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            "Kamu pilih satu dapur atau tiga? Apa alasannya?",
+            "Kalau memilih tiga, bagaimana memastikan rasa dan porsinya seragam?"
+          ],
+          "id": "list-95b0959dd85c"
+        }
+      ]
+    }
+  ],
+  "sources": []
+}

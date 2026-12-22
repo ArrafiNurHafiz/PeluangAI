@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "PeluangAI — Arsitektur empat fitur utama",
+    "output": "docs/arsitektur/fitur-utama.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "layout": {"mode": "auto"},
+  "components": [
+    {
+      "id": "peserta", "type": "external", "label": "Pemesan dan UMKM", "sublabel": "Akun terpisah",
+      "explanation": "Pemesan menentukan jumlah, jadwal, anggaran dan izin pembagian. Pemilik usaha mendaftarkan kemampuan produksi, menyatakan minat dan memutuskan sendiri apakah akan mengerjakan bagiannya."
+    },
+    {
+      "id": "web", "type": "frontend", "label": "Ruang kerja", "sublabel": "Next.js dan React",
+      "explanation": "Pemesan menyusun draf di Permintaan. Penyedia membuka Profil usaha dan Peluang. Keduanya meninjau Pembagian dan mengikuti pekerjaan di Pesanan. Kalkulator beranda hanya memperkirakan anggaran."
+    },
+    {
+      "id": "api", "type": "security", "label": "FastAPI", "sublabel": "Sesi dan hak akses",
+      "explanation": "Semua fitur berjalan dalam satu aplikasi API. Server memeriksa identitas sesi, asal permintaan dan hak pelaku. Panah dari ruang kerja menggambarkan akses logis lewat gerbang Nginx pada jaringan privat, bukan koneksi langsung ke port server."
+    },
+    {
+      "id": "asisten", "type": "backend", "label": "Asisten AI", "sublabel": "Klarifikasi dan saran", "tag": "01",
+      "explanation": "Tanya asisten menjawab pertanyaan umum tentang PeluangAI tanpa membuka transaksi. Periksa kebutuhan membaca permintaan milik pemesan dan membantu memprioritaskan kolom yang kurang. Jika ada tawaran harga aktif, asisten membandingkan biaya versi tersebut. AI tidak dapat menyetujui atau mengonfirmasi pesanan."
+    },
+    {
+      "id": "peluang", "type": "backend", "label": "Pencocokan peluang", "sublabel": "Profil, jadwal dan minat", "tag": "02",
+      "explanation": "Sistem mencocokkan kategori, wilayah, spesifikasi dan satuan. Slot harus mencakup seluruh jadwal dan masih memiliki kuota. Penyedia hanya melihat peluang milik akun lain. Menyatakan minat belum mencadangkan kapasitas."
+    },
+    {
+      "id": "alokasi", "type": "backend", "label": "Pembagian pesanan", "sublabel": "Alokasi dan biaya", "tag": "03",
+      "explanation": "Server menyeleksi satu penawaran per slot dari penyedia yang berminat. Bila pembagian diizinkan, slot diisi dari tarif terendah lalu ID slot. Jika harus satu penyedia, satu slot harus cukup. Usulan dapat memperlihatkan kekurangan atau biaya berlebih, tetapi belum bisa dikonfirmasi."
+    },
+    {
+      "id": "pesanan", "type": "backend", "label": "Negosiasi dan pesanan", "sublabel": "Persetujuan hingga hasil", "tag": "04",
+      "explanation": "Penyedia dapat menurunkan harga satuan untuk jumlah yang sama. Tawaran membuat versi baru tanpa persetujuan lama. Hanya pemesan yang bisa mengonfirmasi setelah semua peserta setuju, anggaran cukup dan kuota diperiksa ulang. Setelah itu, penyedia menyerahkan hasil dan pemesan menerima atau meminta perbaikan. Insiden memerlukan persetujuan kedua pihak."
+    },
+    {
+      "id": "model", "type": "external", "label": "DeepSeek V4.1 Flash", "sublabel": "Melalui 9Router lokal",
+      "explanation": "Jalur bawaan untuk obrolan, klarifikasi dan perbandingan. Untuk analisis biasa, model menerima nama kolom yang belum lengkap dan jumlah kandidat. Perbandingan memakai ringkasan biaya, bukan catatan penyedia. Jika model tidak tersedia, transaksi manual tetap dapat berjalan."
+    },
+    {
+      "id": "data", "type": "database", "label": "PostgreSQL", "sublabel": "Data dan reservasi",
+      "explanation": "Database menyimpan akun, sesi, aset, profil, slot, permintaan, minat, versi usulan dan keputusan. Konfirmasi yang sah membuat satu pesanan beserta reservasi dan tugas dalam satu transaksi. Jika gagal, perubahan dibatalkan. Riwayat obrolan tidak disimpan di sini."
+    }
+  ],
+  "connections": [
+    {"id": "akses", "from": "peserta", "to": "web", "label": "Browser"},
+    {"id": "sesi", "from": "web", "to": "api", "label": "/api/v1", "variant": "security"},
+    {"id": "bantuan", "from": "api", "to": "asisten", "label": "Pertanyaan"},
+    {"id": "cocok", "from": "api", "to": "peluang", "label": "Cari peluang"},
+    {"id": "hitung", "from": "api", "to": "alokasi", "label": "Hitung usulan", "variant": "emphasis"},
+    {"id": "tindak", "from": "api", "to": "pesanan", "label": "Keputusan"},
+    {"id": "inferensi", "from": "asisten", "to": "model", "label": "Konteks"},
+    {"id": "analisis", "from": "asisten", "to": "data", "label": "Baca draf sendiri"},
+    {"id": "minat", "from": "peluang", "to": "data", "label": "Profil dan minat"},
+    {"id": "versi", "from": "alokasi", "to": "data", "label": "Simpan versi"},
+    {"id": "reservasi", "from": "pesanan", "to": "data", "label": "Reservasi jika sah", "variant": "emphasis"}
+  ],
+  "cards": [
+    {"dot": "cyan", "title": "Siapa yang menghitung?", "items": ["AI membantu menjelaskan pilihan.", "Server menghitung jumlah dan biaya."]},
+    {"dot": "emerald", "title": "Contoh: 300 nasi kotak", "items": ["180 × Rp22.000 dan 120 × Rp23.000", "Total Rp6.720.000, termasuk ongkir."]},
+    {"dot": "amber", "title": "Kapan kuota terpakai?", "items": ["Semua pihak menyetujui versi yang sama.", "Pemesan mengonfirmasi setelah syarat terpenuhi."]}
+  ]
+}

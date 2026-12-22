@@ -4,6 +4,8 @@ PeluangAI membantu pemesan membagi satu pesanan ke beberapa usaha sesuai kapasit
 
 API menangani akun, kapasitas UMKM, kebutuhan, minat, pembagian pesanan, tawaran harga, persetujuan setiap pihak, konfirmasi, tugas, insiden, dan asisten AI. Hanya pemesan yang boleh mengonfirmasi setelah semua pihak menyetujui versi yang sama.
 
+**Versi web:** [kode dan dokumentasi web](web/README.md) ada di `web/`, dengan API dan database terpisah. Jalankan perintah khusus web dari direktori tersebut. Panduan di bawah ini untuk aplikasi Android dan servernya.
+
 ## Hosting di Vercel
 
 Android memanggil API Vercel. API menghubungi PostgreSQL eksternal untuk data dan Hermes di VPS untuk AI. Laptop pengembang tidak perlu menyala. Jangan menaruh kredensial database atau VPS di aplikasi Android.

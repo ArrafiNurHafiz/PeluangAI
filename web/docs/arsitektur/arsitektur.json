@@ -1,0 +1,22 @@
+{
+  "project": "PeluangAI",
+  "version": "0.12",
+  "updated": "2026-12-18",
+  "status": "P0 private",
+  "prd_ref": "PRD.md@v0.7",
+  "tech_stack": {"frontend": ["Next.js", "GSAP"], "backend": ["FastAPI", "9Router", "Tencent TokenHub", "Gemini", "Google ADK"], "database": ["PostgreSQL"], "infra": ["Nginx HTTPS", "Podman or Docker"]},
+  "layers": [
+    {"id": "ui", "name": "Web", "folders": ["apps/web"], "depends_on": ["api"]},
+    {"id": "api", "name": "API, domain dan agen", "folders": ["apps/api"], "depends_on": ["db"]},
+    {"id": "db", "name": "Penyimpanan", "folders": ["db"], "depends_on": []}
+  ],
+  "modules": [
+    {"id": "web", "folder": "apps/web", "responsibility": "Antarmuka dan interaksi pengguna", "fr_refs": ["FR-001", "FR-002", "FR-003", "FR-005", "FR-006", "FR-008", "FR-010", "FR-011", "FR-013", "FR-014", "FR-015", "FR-016"], "depends_on": ["api"], "exposes": ["UI"], "agent_file": "apps/web/agents.md"},
+    {"id": "api", "folder": "apps/api", "responsibility": "Sesi, otorisasi, aturan, agen dan transaksi", "fr_refs": ["FR-001", "FR-002", "FR-003", "FR-004", "FR-005", "FR-006", "FR-007", "FR-008", "FR-009", "FR-010", "FR-011", "FR-012", "FR-013", "FR-014", "FR-015", "FR-016"], "depends_on": ["db"], "exposes": ["/api/v1"], "agent_file": "apps/api/agents.md"},
+    {"id": "db", "folder": "db", "responsibility": "Skema, constraint dan integritas transaksi", "fr_refs": ["FR-001", "FR-006", "FR-007", "FR-008", "FR-009", "FR-011", "FR-016"], "depends_on": [], "exposes": ["PostgreSQL schema"], "agent_file": "db/agents.md"}
+  ],
+  "data_flows": [{"from": "ui", "to": "api", "description": "Permintaan dan keputusan terikat sesi akun bersandi"}, {"from": "api", "to": "db", "description": "Penyimpanan dan konfirmasi atomik"}],
+  "run_commands": {"install": "./peluang setup", "local": "./peluang start", "dev": "apps/web: npm run dev; apps/api: .venv/bin/uvicorn server:app", "test": "apps/api: .venv/bin/python -m pytest -q; apps/web: npm test", "lint": "", "build": "apps/web: npm run build", "private": "./peluang private", "backup": "./peluang backup"},
+  "external_integrations": [{"name": "Tencent TokenHub", "status": "optional HTTPS chat completions", "regions": ["guangzhou", "singapore"]}, {"name": "Gemini via Google ADK", "status": "implemented, live verification pending"}, {"name": "9Router via Chat Completions", "status": "default", "model": "cbai/deepseek-v4.1-flash"}],
+  "decisions": [{"id": "ADR-001", "title": "Autentikasi sungguhan untuk jaringan privat", "reason": "Keputusan pengguna; bukan izin akses publik", "status": "accepted"}, {"id": "ADR-002", "title": "Aturan dan transaksi di server", "reason": "Menjaga otorisasi dan konsistensi kapasitas", "status": "accepted"}]
+}

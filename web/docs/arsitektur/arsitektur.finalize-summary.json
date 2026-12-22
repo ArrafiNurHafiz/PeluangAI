@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "docs/arsitektur/arsitektur.archify.json",
+    "sha256": "6bcf461390c6fe22868a96d81a1f722a88a6e0d39770ede16c9c77956a6ca6d0",
+    "bytes": 2459
+  },
+  "artifact": {
+    "path": "docs/arsitektur/arsitektur.html",
+    "sha256": "9f2571d65769ac71556327ee2b0773b4b66894f0ada18abcab2dc3685db803ef",
+    "bytes": 946405
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "docs/arsitektur/arsitektur.finalize.json",
+    "summaryReceipt": "docs/arsitektur/arsitektur.finalize-summary.json",
+    "browserCheckReceipt": "docs/arsitektur/arsitektur.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.2",
+    "availableVersion": "3.3.5",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.5",
+    "severity": "normal",
+    "summary": "Fixes the macOS Chrome disk leak in visual-check, speeds up Architecture routing ~28%, adds Thai locale, and ships Light-DOM Explainer and layout updates.",
+    "checkedAt": "2026-12-18T07:02:19.508Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.2 → 3.3.5. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.5. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:9bd02384334090925b39bd08475b08853969c123bd8d120e85eefcc11c903277"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 10631,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

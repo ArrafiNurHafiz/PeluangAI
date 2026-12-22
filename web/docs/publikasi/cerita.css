@@ -1,0 +1,115 @@
+:root {
+  --ink: #191932;
+  --paper: #fffaf1;
+  --iris: #4842b0;
+  --lilac: #eae7ff;
+  --mint: #c8f3df;
+  --peach: #ffd39d;
+  --line: #d5d2ca;
+  --pad: max(6vw, (100vw - 1100px) / 2);
+  font: 17px/1.58 Inter, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+* { box-sizing: border-box }
+body, h1, h2, p, ul, ol { margin: 0 }
+::selection { color: var(--ink); background: var(--peach) }
+header { display: flex; align-items: center; gap: 10px; padding: 24px var(--pad); font-size: 1.3rem; letter-spacing: -.04em }
+header img { width: 1.45em }
+header span { margin-left: auto; font-size: .82rem; color: var(--iris); letter-spacing: 0; text-align: right }
+article { padding: clamp(48px,6vw,90px) var(--pad); display: grid; grid-template-columns: 1.1fr 1fr; column-gap: 7%; row-gap: 40px; align-items: start }
+article:first-child { padding-top: 24px; display: block }
+article:nth-child(2) { background: white }
+article:nth-child(3) { background: var(--lilac) }
+article > div { display: grid; grid-template-columns: 1fr 46%; column-gap: 3%; align-items: end }
+article img { grid-area: 1/2/3; align-self: center; width: 100%; height: auto }
+h1, h2 { text-wrap: balance; letter-spacing: -.04em }
+h1 { font-size: clamp(3.8rem,6.5vw,5.7rem); line-height: 1; max-width: 11.8ch }
+h2 { font-size: clamp(1.9rem,3.1vw,2.6rem); line-height: 1.12; margin-bottom: .62em }
+article > div p { font-size: clamp(1.14rem,1.7vw,1.4rem); max-width: 40ch; align-self: start; margin-top: 22px; line-height: 1.48 }
+p, li { text-wrap: pretty }
+p + p, table + p, table { margin-top: 1em }
+strong { color: var(--iris) }
+#cerita { margin-top: 40px; padding-top: 32px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; column-gap: 7%; align-items: center }
+#cerita h2, #cerita p:first-of-type { grid-column: 1 }
+#cerita p:nth-of-type(2) { grid-area: 1/2/3; margin: 0 }
+#cerita p:last-child { grid-column: 1/-1; background: var(--mint); padding: 20px 24px; margin-top: 28px; border-radius: 12px; font-size: 1.1rem }
+#cerita strong, #hitungan strong { color: #0f5b46 }
+table { width: 100%; border-collapse: collapse; font-size: .93rem; line-height: 1.45; font-variant-numeric: tabular-nums }
+th, td { padding: 13px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+thead th { font-size: .9em; background: var(--ink); color: white; vertical-align: middle }
+#hitungan tr > :not(:first-child) { text-align: right }
+#hitungan tbody tr:last-child > * { background: var(--mint); border: 0; font-weight: bold }
+ol { list-style: none; padding: 0; counter-reset: langkah }
+ol li { position: relative; padding-left: 48px; counter-increment: langkah }
+ol li::before { content: counter(langkah); position: absolute; left: 0; top: 0; color: var(--iris); background: var(--lilac); width: 34px; line-height: 34px; border-radius: 50%; text-align: center; font-weight: bold }
+ol li + li { margin-top: 1.15em }
+ol li p { margin-top: .2em; font-size: .95em }
+#kendala table { background: white }
+#kendala tbody th { width: 32%; background: #ffe7c8 }
+#kendala p:nth-of-type(2) strong { display: block; font-size: 1.25em; margin-bottom: 4px }
+#keputusan p:last-child { padding-top: 1em; border-top: 1px solid #b5afde }
+#asisten p:first-of-type strong, #ide p:first-of-type strong { display: block; width: fit-content; margin-bottom: 12px; padding: 3px 10px; font-size: .88em; color: #0f5b46; background: var(--mint); border-radius: 6px }
+#ide p:first-of-type strong { color: #713603; background: var(--peach) }
+#ide p:nth-of-type(2) { padding: 1em; background: white; border-radius: 14px 14px 14px 0; font-weight: bold; box-shadow: 0 3px 16px #321f1310 }
+#diskusi { grid-column: 1/-1; background: var(--ink); color: white; padding: 30px 36px; border-radius: 16px }
+#diskusi h2 { color: var(--peach); font-size: 1.6rem; margin-bottom: .45em }
+ul { padding-left: 1.15em }
+ul li::marker { color: var(--peach) }
+@media screen and (max-width: 925px), print {
+  :root { --pad: max(5vw, (100vw - 640px)/2) }
+  article, article > div, #cerita { display: block }
+  section + section { margin-top: 2.15rem }
+  article img { display: block; width: min(90%, 386px); margin: 1.4em auto 0 }
+  #cerita { margin-top: .8rem; padding-top: 1rem; border: 0 }
+  #cerita p:nth-of-type(2), #cerita p:last-child { margin-top: 1em }
+}
+@media screen and (max-width: 540px) {
+  :root { font-size: 16px }
+  header { padding-block: 18px; font-size: 1.16rem; gap: 7px }
+  header span { font-size: .75rem; max-width: 17ch; line-height: 1.3 }
+  h1 { font-size: clamp(2.5rem,12vw,3.8rem) }
+  h2 { font-size: 1.7rem }
+  article > div p { margin-top: 16px; font-size: 1.1rem }
+  article { padding-block: 36px }
+  article:first-child { padding-top: 16px }
+  #cerita p:last-child, #diskusi { padding: 18px; font-size: 1rem }
+  table { font-size: .86rem }
+  th, td { padding: 11px 5px }
+  #hitungan td { white-space: nowrap }
+  #kendala tbody th { width: 31% }
+  ol li { padding-left: 40px }
+  ol li::before { width: 30px; line-height: 30px }
+}
+@page {
+  size: 600px 978px; margin: 68px 40px 56px;
+  @top-left { content: 'PeluangAI'; font: bold 20px Inter; color: #4842b0 }
+  @top-right { content: 'Satu pesanan, tiga dapur'; font: 14px Inter; color: #4842b0 }
+  @bottom-left { content: 'Contoh rekaan untuk diskusi'; font: 14px Inter; color: #494966 }
+  @bottom-right { content: counter(page) '  /  ' counter(pages); font: bold 15px Inter; color: #4842b0 }
+}
+@media print {
+  :root { font: 18.5px/1.4 Inter, sans-serif; background: white; letter-spacing: -.012em }
+  header { display: none }
+  article:nth-child(n) { padding: 0; background: transparent; break-before: page }
+  article:first-child { break-before: auto }
+  h1 { font-size: 53px; max-width: none; text-align: center }
+  article > div p { font-size: 20px; margin: 14px 0 0; text-align: center; max-width: none }
+  article img { width: 303px; margin-top: 6px }
+  #cerita { margin-top: 0; padding-top: 12px }
+  #cerita p:last-child { padding: 14px 17px; font-size: 1em }
+  h2 { font-size: 34px; margin-bottom: 14px }
+  section + section { margin-top: 30px }
+  section + section h2, #cerita h2 { font-size: 28px }
+  #sepakat, #ide, #keputusan { border-top: 1px solid var(--line); padding-top: 20px }
+  p + p, #cerita p:nth-of-type(2), #cerita p:last-child, table, table + p { margin-top: 14px }
+  ol li + li { margin-top: 14px }
+  th, td { padding: 10px 11px }
+  #asisten p:first-of-type strong, #ide p:first-of-type strong { display: inline; padding: 0; background: none }
+  #ide p:nth-of-type(2) { padding: 14px 18px; background: #ffebd1; box-shadow: none }
+  #diskusi { padding: 22px; font-size: 17.5px }
+  #diskusi h2 { font-size: 25px }
+  #keputusan p:last-child { border: none; background: var(--lilac); padding: 16px 18px; border-radius: 12px }
+}

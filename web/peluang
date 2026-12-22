@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Linux, Bash, Podman (atau Docker), Node 22+, Python 3.11+.
+set -euo pipefail
+cd "$(dirname "$0")"
+api=$PWD/apps/api
+state=$api/.local
+engine=${CONTAINER_ENGINE:-podman}
+container=peluang-postgres
+volume=peluang-pg16
+umask 077
+unset PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGOPTIONS PGSERVICE TEST_DATABASE_URL
+
+fail() { echo "$*" >&2; exit 1; }
+
+prepare() {
+  mkdir -p "$state"
+  chmod 700 "$state"
+  for file in postgres-password app-password; do
+    if [[ ! -e $state/$file ]]; then
+      if "$engine" volume inspect "$volume" >/dev/null 2>&1; then
+        fail "Volume sudah ada. Pulihkan $state/$file dari cadangan instalasi."
+      fi
+      openssl rand -hex 32 > "$state/$file"
+    fi
+    [[ -s $state/$file ]] || fail "Berkas $file kosong. Periksa instalasi."
+  done
+  if [[ ! -e $api/.env ]]; then cp "$api/.env.example" "$api/.env"; fi
+  chmod 600 "$api/.env"
+  dependencies
+  (cd apps/web && npm run build)
+}
+
+dependencies() {
+  unset BACKEND_ORIGIN TOKENHUB_API_KEY GOOGLE_API_KEY GEMINI_API_KEY NINEROUTER_API_KEY DATABASE_URL
+  if command -v uv >/dev/null; then
+    if [[ ! -x $api/.venv/bin/python ]]; then uv venv --python 3.13 "$api/.venv"; fi
+    uv pip install --python "$api/.venv/bin/python" -r "$api/requirements.txt"
+  else
+    if [[ ! -x $api/.venv/bin/python ]]; then python3 -m venv "$api/.venv"; fi
+    "$api/.venv/bin/python" -m pip install -r "$api/requirements.txt"
+  fi
+  (
+    cd apps/web
+    if [[ ! -f node_modules/.package-lock.json || package-lock.json -nt node_modules/.package-lock.json ]]; then
+      npm ci --no-audit --no-fund
+    fi
+  )
+}
+
+database() {
+  [[ -s $state/app-password && -s $state/postgres-password ]] || fail 'Jalankan ./peluang setup terlebih dahulu.'
+  if ! "$engine" container inspect "$container" >/dev/null 2>&1; then
+    if ! "$engine" volume inspect "$volume" >/dev/null 2>&1; then
+      [[ $command == setup ]] || fail 'Volume database tidak ditemukan. Pulihkan cadangan sebelum memulai.'
+      "$engine" volume create --label "peluang.root=$PWD" "$volume" >/dev/null
+    fi
+    [[ $("$engine" volume inspect --format '{{index .Labels "peluang.root"}}' "$volume") == "$PWD" ]] || fail 'Volume database milik instalasi lain.'
+    "$engine" create --name "$container" --label "peluang.root=$PWD" \
+      -p 127.0.0.1:55440:5432 -e POSTGRES_DB=peluang -e POSTGRES_PASSWORD_FILE=/run/postgres-password \
+      -v "$state/postgres-password:/run/postgres-password:ro" -v "$volume:/var/lib/postgresql/data" \
+      docker.io/library/postgres:16-alpine >/dev/null
+  fi
+  [[ $("$engine" inspect --format '{{index .Config.Labels "peluang.root"}}' "$container") == "$PWD" ]] || fail 'Nama kontainer dipakai instalasi lain.'
+  if [[ $("$engine" inspect --format '{{.State.Running}}' "$container") != true ]]; then
+    "$engine" start "$container" >/dev/null
+  fi
+  for ((i=0; i<45; ++i)); do
+    if "$engine" exec "$container" pg_isready -q -h 127.0.0.1 -U postgres -d peluang; then return; fi
+    sleep 1
+  done
+  fail 'PostgreSQL belum siap. Periksa log kontainer peluang-postgres.'
+}
+
+command=${1:-start}
+case $command in
+  setup)
+    prepare
+    database
+    "$api/.venv/bin/python" "$api/install_db.py"
+    if [[ -s $state/initial-admin ]]; then
+      echo 'Nama pengguna: admin. Buka apps/api/.local/initial-admin secara privat untuk sandi awal.'
+    fi
+    echo 'Jalankan ./peluang start untuk membuka aplikasi lokal.'
+    ;;
+  start|private)
+    database
+    export DATABASE_URL="postgresql://peluang_app:$(<"$state/app-password")@127.0.0.1:55440/peluang"
+    if [[ $command == start ]]; then
+      exec bash "$api/private.sh" --local
+    fi
+    exec bash "$api/private.sh"
+    ;;
+  backup)
+    database
+    mkdir -p "$state/backups"
+    file=$(mktemp "$state/backups/$(date +%Y%m%d-%H%M%S)-XXXXXX.dump")
+    if ! "$engine" exec "$container" pg_dump -U postgres -Fc --no-owner --no-acl --exclude-table-data=public.sessions peluang > "$file"; then
+      rm -f "$file"
+      fail 'Pencadangan gagal.'
+    fi
+    echo "Cadangan tanpa sesi: $file"
+    ;;
+  *) fail 'Gunakan ./peluang setup | start | private | backup' ;;
+esac

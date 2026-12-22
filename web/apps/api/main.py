@@ -1,0 +1,259 @@
+import hashlib
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Annotated
+from urllib.parse import urlsplit
+
+import psycopg
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from psycopg.rows import dict_row
+
+SESSION_COOKIE = "peluang_session"
+SESSION_SECONDS = 8 * 60 * 60
+hasher = PasswordHasher()
+# Equalize the expensive password verification path for unknown usernames.
+DUMMY_HASH = hasher.hash(secrets.token_urlsafe(32))
+
+
+def public_origin() -> str:
+    origin = os.environ.get("PUBLIC_ORIGIN", "")
+    parsed = urlsplit(origin)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise RuntimeError("Invalid PUBLIC_ORIGIN") from exc
+    if (parsed.scheme not in ("https", "http") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.path or parsed.query or parsed.fragment
+            or origin != f"{parsed.scheme}://{parsed.netloc}"
+            or (parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"))
+            or (port is not None and not 1 <= port <= 65535)):
+        raise RuntimeError("PUBLIC_ORIGIN must be an HTTPS origin (HTTP is allowed only on loopback)")
+    return origin
+
+
+def database():
+    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
+        yield conn
+
+
+# Close the transaction before returning success; a follow-up GET must see the write.
+DB = Annotated[psycopg.Connection, Depends(database, scope="function")]
+Username = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{3,64}$")]
+CurrentPassword = Annotated[SecretStr, Field(min_length=1, max_length=1024)]
+NewPassword = Annotated[SecretStr, Field(min_length=12, max_length=1024)]
+TextName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+TextUnit = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class Login(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: Username
+    password: CurrentPassword
+
+
+class UserCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: Username
+    password: NewPassword
+
+
+class PasswordChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: CurrentPassword
+    new_password: NewPassword
+
+
+class User(BaseModel):
+    username: str
+    is_admin: bool
+
+
+class AssetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: TextName
+    unit: TextUnit
+
+    @field_validator("name", "unit")
+    @classmethod
+    def reject_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("NUL is not allowed")
+        return value
+
+
+class Asset(AssetInput):
+    id: int
+
+
+def csrf(request: Request) -> None:
+    if (request.headers.get("origin") != public_origin()
+            or request.headers.get("x-requested-with") != "XMLHttpRequest"):
+        raise HTTPException(status_code=403, detail="Invalid request origin")
+
+
+def current_user(request: Request, db: DB) -> User:
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token or not token.isascii() or len(token) > 128:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    row = db.execute(
+        "SELECT u.username, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token_hash = %s AND s.expires_at > now()",
+        (hashlib.sha256(token.encode()).digest(),),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return User(**row)
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+app = FastAPI(title="PeluangAI API")
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request: Request, exc: RequestValidationError):
+    # FastAPI's default includes submitted values, including invalid passwords.
+    errors = [{"loc": error["loc"], "type": error["type"], "msg": error["msg"]} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+@app.get("/api/v1/ready")
+def readiness() -> dict[str, bool]:
+    """Probe configuration and schema without disclosing database details."""
+    try:
+        public_origin()
+        with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=3) as conn:
+            conn.execute("SET LOCAL statement_timeout = '2s'")
+            tables = ("users sessions assets asset_access profiles slots requests interests proposals "
+                      "proposal_allocations proposal_decisions orders reservations tasks incidents incident_approvals")
+            if not conn.execute("""
+                SELECT EXISTS (SELECT 1 FROM users WHERE is_admin)
+                    AND bool_and(to_regclass(name) IS NOT NULL)
+                    AND (SELECT count(*) = 2 FROM pg_attribute
+                         WHERE attrelid=to_regclass('proposal_allocations')
+                           AND attname IN ('profile_rate_idr', 'note') AND NOT attisdropped)
+                FROM unnest(%s::text[]) AS tables(name)
+            """, (tables.split(),)).fetchone()[0]:
+                raise HTTPException(status_code=503, detail="Service not ready")
+    except (KeyError, RuntimeError, ValueError, psycopg.Error):
+        raise HTTPException(status_code=503, detail="Service not ready") from None
+    return {"ready": True}
+
+
+def _verified_account(db: DB, username: str, password: SecretStr) -> dict | None:
+    row = db.execute(
+        "SELECT id, username, password_hash, is_admin FROM users WHERE username = %s", (username,),
+    ).fetchone()
+    try:
+        hasher.verify(row["password_hash"] if row else DUMMY_HASH, password.get_secret_value())
+    except (VerificationError, InvalidHashError):
+        return None
+    return row
+
+
+@app.post("/api/v1/auth/login", dependencies=[Depends(csrf)])
+def login(payload: Login, response: Response, db: DB) -> User:
+    row = _verified_account(db, payload.username, payload.password)
+    if row is None:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    return _issue_session(row, response, db)
+
+
+def _issue_session(row: dict, response: Response, db: DB) -> User:
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=SESSION_SECONDS)
+    # Recheck after Argon2. FOR SHARE orders the insert against password updates
+    # so a concurrent change either revokes this session or prevents its creation.
+    inserted = db.execute("""
+        INSERT INTO sessions (token_hash, user_id, expires_at)
+        SELECT %s, id, %s FROM users WHERE id = %s AND password_hash = %s FOR SHARE
+    """, (hashlib.sha256(token.encode()).digest(), expires_at, row["id"], row["password_hash"]))
+    if not inserted.rowcount:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        secure=public_origin().startswith("https://"), samesite="strict", path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return User(username=row["username"], is_admin=row["is_admin"])
+
+
+@app.get("/api/v1/auth/me")
+def me(user: CurrentUser, response: Response) -> User:
+    response.headers["Cache-Control"] = "no-store"
+    return user
+
+
+def _clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=public_origin().startswith("https://"), httponly=True, samesite="strict")
+    response.headers["Cache-Control"] = "no-store"
+
+
+@app.post("/api/v1/auth/logout", dependencies=[Depends(csrf)], status_code=204)
+def logout(request: Request, response: Response, user: CurrentUser, db: DB) -> None:
+    token = request.cookies[SESSION_COOKIE]
+    db.execute("DELETE FROM sessions WHERE token_hash = %s", (hashlib.sha256(token.encode()).digest(),))
+    _clear_session_cookie(response)
+
+
+@app.post("/api/v1/auth/password", dependencies=[Depends(csrf)], status_code=204)
+def change_password(payload: PasswordChange, user: CurrentUser, response: Response, db: DB) -> None:
+    row = _verified_account(db, user.username, payload.current_password)
+    if row is None:
+        raise HTTPException(status_code=403, detail="Incorrect current password")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=422, detail="New password must differ from current password")
+    updated = db.execute(
+        "UPDATE users SET password_hash = %s WHERE id = %s AND password_hash = %s",
+        (hasher.hash(payload.new_password.get_secret_value()), row["id"], row["password_hash"]),
+    )
+    if not updated.rowcount:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    db.execute("DELETE FROM sessions WHERE user_id = %s", (row["id"],))
+    _clear_session_cookie(response)
+
+
+def _require_admin(user: CurrentUser) -> None:
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Administrator required")
+
+
+@app.post("/api/v1/admin/users", dependencies=[Depends(csrf), Depends(_require_admin)], status_code=201)
+def create_user(payload: UserCreate, db: DB) -> User:
+    # Skip expensive hashing for known duplicates; ON CONFLICT handles simultaneous creates.
+    if db.execute("SELECT 1 FROM users WHERE username = %s", (payload.username,)).fetchone() is None:
+        row = db.execute("""
+            INSERT INTO users (username, password_hash) VALUES (%s, %s)
+            ON CONFLICT (username) DO NOTHING RETURNING username, is_admin
+        """, (payload.username, hasher.hash(payload.password.get_secret_value()))).fetchone()
+        if row:
+            return User(**row)
+    raise HTTPException(status_code=409, detail="Username already exists")
+
+
+@app.get("/api/v1/assets")
+def list_assets(user: CurrentUser, db: DB) -> list[Asset]:
+    rows = db.execute("""
+        SELECT id, name, unit FROM assets
+        WHERE %s OR id IN (
+            SELECT a.asset_id FROM asset_access a JOIN users u ON u.id = a.user_id
+            WHERE u.username = %s
+        )
+        ORDER BY name, id
+    """, (user.is_admin, user.username))
+    return [Asset(**row) for row in rows]
+
+
+@app.post("/api/v1/assets", dependencies=[Depends(csrf), Depends(_require_admin)], status_code=201)
+def create_asset(payload: AssetInput, db: DB) -> Asset:
+    try:
+        row = db.execute("INSERT INTO assets (name, unit) VALUES (%s, %s) RETURNING id, name, unit", (payload.name, payload.unit)).fetchone()
+        db.commit()
+    except psycopg.errors.UniqueViolation:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Asset already exists") from None
+    return Asset(**row)

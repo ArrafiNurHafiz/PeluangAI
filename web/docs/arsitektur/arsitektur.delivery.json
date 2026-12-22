@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "ebf28ff8-aa08-49ea-b14e-83281b000a4c",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "docs/arsitektur/arsitektur.archify.json",
+  "output": "docs/arsitektur/arsitektur.html",
+  "specification": {
+    "sha256": "6bcf461390c6fe22868a96d81a1f722a88a6e0d39770ede16c9c77956a6ca6d0",
+    "bytes": 2459
+  },
+  "artifact": {
+    "sha256": "9f2571d65769ac71556327ee2b0773b4b66894f0ada18abcab2dc3685db803ef",
+    "bytes": 946405
+  }
+}

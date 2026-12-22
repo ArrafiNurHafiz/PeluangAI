@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "820b1744-b529-4016-a58e-b03e67f12ecd",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "docs/arsitektur/fitur-utama.archify.json",
+  "output": "docs/arsitektur/fitur-utama.html",
+  "specification": {
+    "sha256": "f28c388f5c014c1ef27b0c7496b2a12b43cf28e12b9ff9c585f6f58d388b47bb",
+    "bytes": 5360
+  },
+  "artifact": {
+    "sha256": "b3cd6b8b857db02e0f783dacab51c7e97e376ec8ddc8829910e3606f28805449",
+    "bytes": 947652
+  }
+}
