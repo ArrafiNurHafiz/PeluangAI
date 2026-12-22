@@ -57,10 +57,10 @@ class AppModel(
             api.post("auth/login", json("username" to name.trim(), "password" to password))
         }
 
-    fun enterDemo(address: String, rememberServer: (String) -> Unit) =
+    fun enterDemo(address: String, account: String, rememberServer: (String) -> Unit) =
         startSession(address, rememberServer, demo = true) { api ->
             try {
-                api.post("auth/guest")
+                api.post("auth/guest", json("username" to account))
             } catch (error: ApiFailure) {
                 if (error.status != 404) throw error
                 throw IllegalArgumentException("Mode demo tidak aktif di server ini.")

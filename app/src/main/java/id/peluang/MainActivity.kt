@@ -109,6 +109,29 @@ fun Peluang(model: AppModel) {
     }
 }
 
+private val demoBuyers = mapOf("demo" to "Pemesan Demo", "panitia" to "Panitia Acara")
+private val demoSuppliers = mapOf(
+    "dapur_melati" to "Dapur Melati", "dapur_sari" to "Dapur Sari",
+    "dapur_rasa" to "Dapur Rasa", "dapur_nusa" to "Dapur Nusa",
+    "dapur_laras" to "Dapur Laras", "dapur_jaya" to "Dapur Jaya",
+)
+
+@Composable
+private fun DemoGroup(title: String, accounts: Map<String, String>, enabled: Boolean, onPick: (String) -> Unit) {
+    Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    for (pair in remember(accounts) { accounts.entries.chunked(2) }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for ((username, label) in pair) {
+                OutlinedButton(
+                    onClick = { onPick(username) }, enabled = enabled,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = gap, vertical = gap),
+                ) { Text(label) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Login(model: AppModel) {
     val context = LocalContext.current
@@ -118,7 +141,6 @@ private fun Login(model: AppModel) {
     val rememberServer: (String) -> Unit = { address -> prefs.edit { putString("origin", address) } }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    Spacer(Modifier.height(24.dp))
     Text("Masuk ke ruang usaha", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
     if (!configured) {
         Text("Masukkan alamat HTTPS dari administrator. Alamat akan disimpan setelah Anda masuk.",
@@ -132,18 +154,20 @@ private fun Login(model: AppModel) {
     Action("Masuk", server.isNotBlank() && name.isNotBlank() && password.isNotEmpty()) {
         model.login(server, name, password, rememberServer)
     }
-    OutlinedButton(
-        onClick = { model.enterDemo(server, rememberServer) },
-        enabled = server.isNotBlank() && !model.busy,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-    ) { Text("Masuk demo") }
-    Text("Demo tanpa akun selama 30 menit. Data demo dipakai bersama. Jangan masukkan data pribadi.",
-        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Block("Masuk demo") {
+        Text("Ketuk nama untuk masuk 30 menit tanpa sandi. Data bersama, jangan isi data pribadi.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val enabled = server.isNotBlank() && !model.busy
+        val pick: (String) -> Unit = { model.enterDemo(server, it, rememberServer) }
+        DemoGroup("Pemesan", demoBuyers, enabled, pick)
+        DemoGroup("Penyedia UMKM", demoSuppliers, enabled, pick)
+    }
 }
 
 @Composable
 private fun Menu(model: AppModel) {
-    Text("Halo, ${model.username}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    val name = if (model.isDemo) demoBuyers[model.username] ?: demoSuppliers[model.username] else null
+    Text("Halo, ${name ?: model.username}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
     if (model.isAdmin) Text("Administrator", color = MaterialTheme.colorScheme.primary)
     if (model.isDemo) Text("Mode demo · Data latihan bersama", color = MaterialTheme.colorScheme.primary)
     Action(Page.Assistant.title) { model.open(Page.Assistant) }
