@@ -106,6 +106,25 @@ class SessionTest {
         repeat(4) { server.takeRequest() }
     }
 
+    @Test fun guidedBudgetRecalculatesAfterReturningToQuantityWithoutSaving() {
+        enter(Page.Requests, "[]")
+        tap("Buat permintaan")
+        tap("Nasi ayam")
+        tap("Lanjut")
+        tap("Bandung")
+        tap("Lanjut")
+        ui.onNodeWithText("Jumlah").performTextReplacement("400")
+        tap("Lanjut")
+        tap("Rp5.000.000")
+        awaitText("Batas per kotak: Rp12.500")
+        ui.onNodeWithContentDescription("Kembali").performClick()
+        awaitText("400 kotak")
+        ui.onNodeWithText("Jumlah").performTextReplacement("250")
+        tap("Lanjut")
+        awaitText("Batas per kotak: Rp20.000")
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun previewCanRetryAndRequiresExplicitSaveWithCorrections() {
         enter(Page.Requests, "[]")
         tap("Buat draf dengan AI")
@@ -206,7 +225,44 @@ class SessionTest {
         ui.onNodeWithText("Catat pengembalian").assertDoesNotExist()
     }
 
-    @Test fun configuredDemoNeedsOneTapAndNeverSendsCredentials() {
+    @Test fun calendarKeepsWibDayAndDoesNotCommitOnCancel() {
+        val initial = "2030-01-01 00:05"
+        var committed: String? = null
+        ui.setContent { PeluangTheme { TimeField("Mulai", initial) { committed = it } } }
+        fun pickDate() {
+            ui.onNodeWithContentDescription("Pilih tanggal dan jam: Mulai").performClick()
+            ui.onNodeWithText("Lanjut").performClick()
+        }
+        pickDate()
+        ui.onNodeWithText("Kembali").performClick()
+        ui.onNodeWithText("Batal").performClick()
+        ui.runOnIdle { assertNull(committed) }
+        pickDate()
+        ui.onNodeWithText("Pilih").performClick()
+        ui.runOnIdle { assertEquals(initial, committed) }
+    }
+
+    @Test fun switchingAssistantTabsPreservesDraftWithoutSendingIt() {
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        server.enqueue(MockResponse().setBody("{}"))
+        server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
+        val model = AppModel(serverOrigin = origin) { Api(it, client) }
+        ui.setContent { Peluang(model) }
+        ui.runOnIdle { model.login(origin, "member", "example") {} }
+        tap("Tanya Asisten AI")
+        val draft = "Bagaimana menghitung anggaran?"
+        ui.onNodeWithText("Pesan Anda").performTextInput(draft)
+        server.enqueue(MockResponse().setBody("[]"))
+        tap("Cek kebutuhan")
+        awaitText("Buka kebutuhan")
+        tap("Tanya asisten")
+        ui.onNodeWithText(draft).assertExists()
+        repeat(3) { server.takeRequest() }
+        assertEquals("/api/v1/requests", server.takeRequest().path)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun selectingDemoProfilesNeverSendsCredentials() {
         val guest = """{"username":"panitia","is_admin":false}"""
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo.test; Secure; HttpOnly; Path=/").setBody(guest))
@@ -214,8 +270,10 @@ class SessionTest {
         server.enqueue(MockResponse().setResponseCode(204))
         val model = AppModel(serverOrigin = origin) { Api(it, client) }
         ui.setContent { Peluang(model) }
+        tap("Mulai")
         ui.onNodeWithText("Alamat server HTTPS").assertDoesNotExist()
-        ui.onNodeWithText("Masuk").assertIsNotEnabled()
+        ui.onNodeWithText("Kata sandi").assertDoesNotExist()
+        assertEquals(0, server.requestCount)
         tap("Panitia Acara")
         awaitText("Halo, Panitia Acara")
         ui.onNodeWithText("Akun").assertDoesNotExist()
@@ -227,7 +285,7 @@ class SessionTest {
         assertEquals("""{"username":"panitia"}""", request.body.readUtf8())
         assertEquals("peluang_session=demo.test", server.takeRequest().getHeader("Cookie"))
         ui.onNodeWithText("Keluar").performClick()
-        awaitText("Masuk demo")
+        awaitText("Mulai")
         assertFalse(model.isDemo)
         assertEquals("/api/v1/auth/logout", server.takeRequest().path)
 
@@ -235,6 +293,7 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo.next; Secure; HttpOnly; Path=/").setBody(supplier))
         server.enqueue(MockResponse().setBody(supplier))
+        tap("Mulai")
         tap("Dapur Jaya")
         awaitText("Halo, Dapur Jaya")
         assertNull(server.takeRequest().getHeader("Cookie"))
@@ -249,8 +308,11 @@ class SessionTest {
         server.enqueue(MockResponse().setResponseCode(404))
         val model = AppModel(serverOrigin = origin) { Api(it, client) }
         ui.setContent { Peluang(model) }
+        tap("Mulai")
         tap("Dapur Melati")
         awaitText("Mode demo tidak aktif di server ini.")
+        ui.onNodeWithText("Kata sandi").assertDoesNotExist()
+        tap("Saya sudah punya akun")
         ui.onNodeWithText("Kata sandi").assertExists()
         assertEquals(2, server.requestCount)
         assertFalse(model.isDemo)
@@ -263,13 +325,15 @@ class SessionTest {
         server.enqueue(MockResponse().setResponseCode(401))
         val model = AppModel(serverOrigin = "") { Api(it, client) }
         ui.setContent { Peluang(model) }
+        tap("Saya sudah punya akun")
+        ui.onNodeWithText("Masuk").assertIsNotEnabled()
         ui.onNodeWithText("Alamat server HTTPS").performTextInput(origin)
         ui.onNodeWithText("Nama pengguna").performTextInput("buyer")
         ui.onNodeWithText("Kata sandi").performTextInput("example")
         ui.onNodeWithText("Masuk").performScrollTo().performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Kebutuhan").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Kebutuhan").performScrollTo().performClick()
-        ui.waitUntil(15000) { ui.onAllNodesWithText("Masuk").fetchSemanticsNodes().isNotEmpty() }
+        awaitText("Mulai")
         ui.onNodeWithText("Sesi berakhir. Masuk kembali.").assertExists()
         ui.onNodeWithText("Kebutuhan").assertDoesNotExist()
     }
