@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 from dotenv import dotenv_values
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, Json, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, Json, StrictBool, model_validator
 
 from main import DB, SESSION_COOKIE, CurrentUser, csrf
 from planning import proposal_view
@@ -227,6 +227,11 @@ class _SearchArguments(BaseModel):
     alternative: StrictBool = False
 
 
+class _HermesSearch(_SearchArguments):
+    tool: Literal["search_candidates"]
+    alternative: StrictBool
+
+
 class _SearchFunction(BaseModel):
     name: Literal["search_candidates"]
     arguments: Json[_SearchArguments]
@@ -276,11 +281,11 @@ def _request_action(tools, missing):
 
 
 async def _run_chat(tools: TurnTools, missing: list[str], key: str, model: str, *,
-                    endpoint: str, provider: str) -> ModelOutput:
+                    endpoint: str, provider: str, splittable: bool | None = None) -> ModelOutput:
     search = tools.active and provider == "9router"
+    hermes_search = tools.active and provider == "hermes"
     facts = {"missing": missing}
-    if not search:
-        # Only the backend can access supplier data. Hermes never receives tools.
+    if not search and not hermes_search:
         facts["count"] = tools.search_candidates()["count"] if tools.active else 0
     messages = [
         {"role": "system", "content": (
@@ -299,8 +304,21 @@ async def _run_chat(tools: TurnTools, missing: list[str], key: str, model: str, 
         if search:
             choice = await _choice(client, endpoint, key, model, messages, tools=[_SEARCH_TOOL], tool_choice="required")
             _apply_searches(tools, choice, messages)
+        elif hermes_search:
+            # The Hermes bridge accepts two text messages, not native function calls.
+            # A validated command can select ordering, never a user, request or write.
+            command = await _completion(client, endpoint, key, model, [
+                {"role": "system", "content": (
+                    'Request a supplier lookup. Return only JSON: {"tool":"search_candidates","alternative":false}. '
+                    "Use alternative=true to prioritize capacity for a single supplier when splittable is false. "
+                    "Otherwise use alternative=false to prioritize price. No other keys."
+                )},
+                {"role": "user", "content": json.dumps({"splittable": splittable})},
+            ], _HermesSearch)
+            facts["count"] = tools.search_candidates(alternative=command.alternative)["count"]
+            messages[-1]["content"] = json.dumps(facts)
         output = await _completion(client, endpoint, key, model, messages, ModelOutput)
-        if search and output.advice != _request_action(tools, missing):
+        if (search or hermes_search) and output.advice != _request_action(tools, missing):
             raise ValueError("Advice contradicts the search result")
         return output
 
@@ -522,7 +540,9 @@ def agent_turn(payload: TurnInput, user: CurrentUser, db: DB, response: Response
                               questions=[], candidates=[], explanation=explanation, can_retry=False,
                               action="compare_prices", **trace)
         provider, key, model, endpoint = _provider_settings()
-        invoke = _run_adk if provider == "gemini" else partial(_run_chat, endpoint=endpoint, provider=provider)
+        invoke = _run_adk if provider == "gemini" else partial(
+            _run_chat, endpoint=endpoint, provider=provider, splittable=row["splittable"]
+        )
         if not key or not model:
             raise ValueError("Assistant is not configured")
         output = _run_with_retry(tools, missing, key, model, invoke)
@@ -548,6 +568,100 @@ def agent_turn(payload: TurnInput, user: CurrentUser, db: DB, response: Response
     return TurnOutput(status="ok", request_id=payload.request_id,
                       questions=[QUESTIONS[field] for field in order], explanation=explanation,
                       candidates=tools.candidates, can_retry=False, action=action, **trace)
+
+
+class RecoveryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: int | None = Field(None, gt=0, le=2**63 - 1, strict=True)
+    incident_id: int | None = Field(None, gt=0, le=2**63 - 1, strict=True)
+
+    @model_validator(mode="after")
+    def select_one(self):
+        if (self.task_id is None) == (self.incident_id is None):
+            raise ValueError("Pilih satu tugas atau satu insiden.")
+        return self
+
+
+class RecoveryAnswer(BaseModel):
+    status: Literal["ok", "unavailable"]
+    explanation: str
+
+
+class RecoveryFocus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    focus: Literal["schedule", "capacity", "budget", "consent"]
+
+
+async def _prioritize_recovery(facts):
+    key, model, endpoint = _model_settings(conversation=True)
+    if not key or not model:
+        raise ValueError("Assistant is not configured")
+    messages = [
+        {"role": "system", "content": (
+            "Prioritize the next check for a catering rescue. Review schedule if the window is closed, "
+            "capacity if available kitchens fall short, budget if balance is negative, otherwise consent. "
+            'Return only a JSON object: {"focus":"capacity"}. The focus must be exactly one of '
+            '"schedule", "capacity", "budget", "consent". No markdown, prose, or extra keys.'
+        )},
+        {"role": "user", "content": json.dumps(facts)},
+    ]
+    async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
+        try:
+            return await _completion(client, endpoint, key, model, messages, RecoveryFocus)
+        except (httpx.HTTPError, TimeoutError, ConnectionError) as exc:
+            if not _transient(exc):
+                raise
+            return await _completion(client, endpoint, key, model, messages, RecoveryFocus)
+
+
+@router.post("/recovery", dependencies=[Depends(csrf)])
+def agent_recovery(payload: RecoveryInput, user: CurrentUser, db: DB, response: Response) -> RecoveryAnswer:
+    """Review one owner's simulated loss or actual release, without publishing or booking."""
+    from recovery import recovery_preview
+
+    response.headers["Cache-Control"] = "no-store"
+    preview = partial(recovery_preview, db, user.username, **payload.model_dump())
+    view = preview()
+    if view["recovery_order_id"] is not None:
+        raise HTTPException(409, "Penggantian sudah dikonfirmasi. Perbarui pesanan.")
+    facts = {key: view[key] for key in ("simulation", "released_quantity", "shortage",
+                                         "willing_shortage", "balance_idr", "delivery_possible")}
+    start = time.monotonic()
+    operation = uuid.uuid4().hex
+    code = "unavailable"
+    try:
+        focus = asyncio.run(asyncio.wait_for(_prioritize_recovery(facts), timeout=TURN_TIMEOUT)).focus
+        code = "ok"
+    except (httpx.HTTPError, TimeoutError, ConnectionError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return RecoveryAnswer(status="unavailable", explanation="AI belum tersedia. Periksa simulasi dan biaya secara manual.")
+    finally:
+        logger.info("operation=%s tool=recovery_preview duration_ms=%d result=%s",
+                    operation, int((time.monotonic() - start) * 1000), code)
+    if view != preview():
+        raise HTTPException(409, "Data pengganti berubah. Perbarui simulasi sebelum melanjutkan.")
+
+    # The model only orders checks. Never allow it to hide a blocker or invent figures.
+    checks = {}
+    if not view["delivery_possible"]:
+        checks["schedule"] = "Waktu mulai sudah lewat. Hubungi penanggung jawab acara."
+    if view["shortage"]:
+        checks["capacity"] = f"Masih kurang {view['shortage']} {view['unit']}. Biaya baru mencakup bagian yang tersedia."
+    if view["change_idr"]:
+        change = "naik" if view["change_idr"] > 0 else "turun"
+        checks["budget"] = f"Estimasi biaya {change} {rupiah(abs(view['change_idr']))} dibandingkan sebelum insiden."
+    if view["balance_idr"] < 0:
+        checks["budget"] = (checks.get("budget", "") +
+                            f" Estimasi melampaui anggaran {rupiah(-view['balance_idr'])}. Jangan konfirmasi.").strip()
+    if view["simulation"]:
+        checks["consent"] = "Ini hanya simulasi. Sepakati insiden dan biayanya dengan penyedia jika kendala benar terjadi."
+    elif view["can_publish"]:
+        checks["consent"] = "Terbitkan kebutuhan pengganti untuk meminta kesediaan dapur. Belum ada reservasi."
+    elif view["willing_shortage"]:
+        checks["consent"] = f"Tunggu minat tambahan untuk {view['willing_shortage']} {view['unit']} sebelum membuat pembagian."
+    else:
+        checks["consent"] = "Tinjau biaya dari dapur yang berminat. Minta persetujuan baru sebelum konfirmasi."
+    first = checks.pop(focus, "")
+    return RecoveryAnswer(status="ok", explanation=" ".join(filter(None, (first, *checks.values()))))
 
 
 class ChatInput(BaseModel):

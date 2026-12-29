@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from agent_api import router as agent_router
 from main import database
+from overview import router as overview_router
+from production import router as production_router
+from recovery import router as recovery_router
+from trust import router as trust_router
 from planning import eligible_candidates, router
 from profiles import router as profiles_router
 from requests_api import router as requests_router
@@ -24,9 +29,8 @@ HEADERS = {"Origin": "https://testserver", "X-Requested-With": "XMLHttpRequest"}
 
 def install_schema(db, *, temporary=True):
     root = Path(__file__).resolve().parents[2] / "db"
-    for name in ("001_auth_assets.sql", "002_profiles.sql", "003_requests.sql", "004_planning.sql",
-                 "005_price_offers.sql", "006_rental_returns.sql"):
-        migration = (root / name).read_text()
+    for path in sorted(root.glob("[0-9][0-9][0-9]_*.sql")):
+        migration = path.read_text()
         if temporary:
             migration = migration.replace("CREATE TABLE ", "CREATE TEMP TABLE ")
             migration = migration.replace("CREATE FUNCTION ", "CREATE FUNCTION pg_temp.")
@@ -52,6 +56,11 @@ def api(monkeypatch):
         app.include_router(router)
         app.include_router(requests_router)
         app.include_router(profiles_router)
+        app.include_router(agent_router)
+        app.include_router(overview_router)
+        app.include_router(production_router)
+        app.include_router(recovery_router)
+        app.include_router(trust_router)
 
         def connection():
             with db.transaction():
@@ -538,6 +547,10 @@ def concurrent_api(monkeypatch):
 
     app = FastAPI()
     app.include_router(router)
+    app.include_router(recovery_router)
+    app.include_router(trust_router)
+    app.include_router(requests_router)
+    app.include_router(production_router)
 
     def connection():
         with psycopg.connect(dsn, row_factory=dict_row, application_name=schema) as db:

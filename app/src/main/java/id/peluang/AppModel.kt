@@ -37,7 +37,11 @@ class AppModel(
     var copyRequest by mutableStateOf<JSONObject?>(null)
     private var session: Api? = null
 
-    fun open(target: Page) {
+    var targetId: Long? = null
+        private set
+
+    fun open(target: Page, id: Long? = null) {
+        targetId = id
         page = target
         message = ""
     }

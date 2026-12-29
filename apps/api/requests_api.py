@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from main import DB, CurrentUser, csrf
+from recovery import RECOVERY_ELIGIBLE
 
 router = APIRouter(prefix="/api/v1", tags=["requests"])
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -37,8 +38,9 @@ class RequestDraft(BaseModel):
     ends_at: AwareDatetime | None = None
     deadline: AwareDatetime | None = None
     splittable: Annotated[bool, Field(strict=True)] | None = None
+    quality_standard: Specification | None = None
 
-    @field_validator("category", "region", "specification", "unit")
+    @field_validator("category", "region", "specification", "unit", "quality_standard")
     @classmethod
     def no_nul(cls, value):
         if value is not None and "\x00" in value:
@@ -58,7 +60,8 @@ class RequestDraft(BaseModel):
 
 FIELDS = ("category", "region", "specification", "unit", "quantity", "budget_idr",
           "starts_at", "ends_at", "deadline", "splittable")
-COLUMNS = "id, owner_id, category, region, specification, unit, quantity, budget_idr, starts_at, ends_at, deadline, splittable, status"
+DRAFT_FIELDS = (*FIELDS, "quality_standard")
+COLUMNS = ", ".join(("id", "owner_id", *DRAFT_FIELDS, "status", "recovery_incident_id"))
 
 
 def request_view(row):
@@ -92,9 +95,9 @@ def validate_publication(values):
 def create_request(payload: RequestDraft, user: CurrentUser, db: DB) -> dict:
     values = payload.model_dump()
     row = db.execute(
-        f"INSERT INTO requests (owner_id, {', '.join(FIELDS)}) "
-        f"SELECT id, {', '.join(['%s'] * len(FIELDS))} FROM users WHERE username = %s RETURNING {COLUMNS}",
-        (*values.values(), user.username),
+        f"INSERT INTO requests (owner_id, {', '.join(DRAFT_FIELDS)}) "
+        f"SELECT id, {', '.join(['%s'] * len(DRAFT_FIELDS))} FROM users WHERE username = %s RETURNING {COLUMNS}",
+        (*(values[name] for name in DRAFT_FIELDS), user.username),
     ).fetchone()
     return request_view(row)
 
@@ -121,16 +124,21 @@ def get_request(request_id: int, user: CurrentUser, db: DB) -> dict:
 def update_request(request_id: int, payload: RequestDraft, user: CurrentUser, db: DB) -> dict:
     row = locked_request(db, request_id, user)
     require_owner(db, row, user)
+    if row["recovery_incident_id"] is not None:
+        raise HTTPException(status_code=409, detail="Syarat penggantian mengikuti insiden yang disepakati.")
     if row["status"] not in ("draft", "published"):
         raise HTTPException(status_code=409, detail="Permintaan yang sudah dikonfirmasi tidak dapat diubah")
     values = payload.model_dump()
+    # Clients predating standards omit the key. Only explicit null clears it.
+    if "quality_standard" not in payload.model_fields_set:
+        values["quality_standard"] = row["quality_standard"]
     if row["status"] == "published":
         validate_publication(values)
-        if any(row[name] != values[name] for name in FIELDS):
+        if any(row[name] != values[name] for name in DRAFT_FIELDS):
             db.execute("UPDATE proposals SET status = 'invalid' WHERE request_id = %s AND status = 'active'", (request_id,))
     row = db.execute(
-        f"UPDATE requests SET {', '.join(name + ' = %s' for name in FIELDS)} WHERE id = %s RETURNING {COLUMNS}",
-        (*values.values(), request_id),
+        f"UPDATE requests SET {', '.join(name + ' = %s' for name in DRAFT_FIELDS)} WHERE id = %s RETURNING {COLUMNS}",
+        (*(values[name] for name in DRAFT_FIELDS), request_id),
     ).fetchone()
     return request_view(row)
 
@@ -147,11 +155,20 @@ def publish_request(request_id: int, user: CurrentUser, db: DB) -> dict:
 
 
 # One slot covers the whole interval, including for each part of a split session.
-MATCH_TERMS = """
-    r.status = 'published' AND p.rate_idr IS NOT NULL
+MATCH_TERMS = rf"""
+    r.status = 'published' AND p.rate_idr IS NOT NULL AND ({RECOVERY_ELIGIBLE})
     AND s.starts_at <= r.starts_at AND s.ends_at >= r.ends_at
     AND lower(p.category) = lower(r.category) AND lower(p.region) = lower(r.region)
-    AND lower(p.specification) = lower(r.specification) AND lower(a.unit) = lower(r.unit)
+    AND (
+        (lower(p.specification) = lower(r.specification) AND lower(a.unit) = lower(r.unit))
+        OR (
+            lower(r.category) IN ('katering', 'catering', 'makanan', 'food')
+            AND (lower(a.unit) = lower(r.unit)
+                 OR (lower(a.unit) IN ('box', 'kotak') AND lower(r.unit) IN ('box', 'kotak')))
+            AND regexp_replace(lower(p.specification), '^nasi[[:space:]]+(box|kotak)\M', 'nasi kotak')
+              = regexp_replace(lower(r.specification), '^nasi[[:space:]]+(box|kotak)\M', 'nasi kotak')
+        )
+    )
 """
 
 # Shared by discovery, agent tools, decisions and locked confirmation. A rental
@@ -179,7 +196,7 @@ MATCH = f"""
 def opportunities(user: CurrentUser, db: DB) -> dict:
     rows = db.execute("""
         SELECT DISTINCT r.id, r.category, r.region, r.specification, r.unit, r.quantity,
-            r.budget_idr, r.starts_at, r.ends_at, r.deadline, r.splittable,
+            r.budget_idr, r.starts_at, r.ends_at, r.deadline, r.splittable, r.quality_standard,
             p.id AS profile_id, a.id AS asset_id, a.name AS asset_name,
             s.id AS slot_id, s.starts_at AS slot_starts_at, s.ends_at AS slot_ends_at,
             s.capacity - s.reserved AS available, p.rate_idr,

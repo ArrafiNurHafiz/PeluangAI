@@ -29,25 +29,26 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val ink = Color(0xFF111111)
-private val paper = Color(0xFFF7F3ED)
-private val peach = Color(0xFFFFE9D7)
+private val ink = Color(0xFF152F29)
+private val paper = Color(0xFFF6F7F2)
+private val pine = Color(0xFF075847)
+private val mint = Color(0xFFDAF2E7)
 private val lightPalette = lightColorScheme(
-    primary = ink, onPrimary = Color.White, primaryContainer = peach, onPrimaryContainer = Color(0xFF803600),
-    secondary = ink, onSecondary = Color.White, secondaryContainer = Color(0xFFF0EBE4), onSecondaryContainer = ink,
-    tertiaryContainer = Color(0xFFFFF0D9), onTertiaryContainer = Color(0xFF653810),
+    primary = pine, onPrimary = Color.White, primaryContainer = mint, onPrimaryContainer = Color(0xFF084E3F),
+    secondary = pine, onSecondary = Color.White, secondaryContainer = mint, onSecondaryContainer = ink,
+    tertiaryContainer = Color(0xFFFFEDC5), onTertiaryContainer = Color(0xFF67410B),
     background = paper, onBackground = ink, surface = Color.White, onSurface = ink,
     surfaceContainer = Color.White, surfaceContainerHigh = paper, surfaceVariant = paper,
-    onSurfaceVariant = Color(0xFF625D56), outline = Color(0xFF877F75), outlineVariant = Color(0xFFE7E1D9),
-    surfaceTint = Color.Transparent, error = Color(0xFFAC261B)
+    onSurfaceVariant = Color(0xFF50645D), outline = Color(0xFF74877E), outlineVariant = Color(0xFFDCE5DF),
+    surfaceTint = Color.Transparent, error = Color(0xFFA02525)
 )
 private val darkPalette = darkColorScheme(
-    primary = paper, onPrimary = ink, primaryContainer = Color(0xFF54351D), onPrimaryContainer = peach,
-    secondary = paper, secondaryContainer = Color(0xFF393630), onSecondaryContainer = paper,
-    tertiaryContainer = Color(0xFF54351D), onTertiaryContainer = Color(0xFFFFDBA7),
-    background = Color(0xFF141311), onBackground = paper, surface = Color(0xFF22211E), onSurface = paper,
-    surfaceContainer = Color(0xFF22211E), surfaceContainerHigh = Color(0xFF302E2B), surfaceVariant = Color(0xFF302E2B),
-    onSurfaceVariant = Color(0xFFCDC6BC), outline = Color(0xFFAAA399), outlineVariant = Color(0xFF48443D),
+    primary = Color(0xFF97E1C4), onPrimary = Color(0xFF053D31), primaryContainer = Color(0xFF174E41), onPrimaryContainer = mint,
+    secondary = mint, secondaryContainer = Color(0xFF20483D), onSecondaryContainer = mint,
+    tertiaryContainer = Color(0xFF51391B), onTertiaryContainer = Color(0xFFFFE1A6),
+    background = Color(0xFF0E1C18), onBackground = paper, surface = Color(0xFF192C26), onSurface = paper,
+    surfaceContainer = Color(0xFF192C26), surfaceContainerHigh = Color(0xFF253B33), surfaceVariant = Color(0xFF253B33),
+    onSurfaceVariant = Color(0xFFB8CDC2), outline = Color(0xFF8EA59A), outlineVariant = Color(0xFF345046),
     surfaceTint = Color.Transparent
 )
 
@@ -64,8 +65,8 @@ private val type = Typography(
     labelLarge = style(16, 22, -0.3, true), labelMedium = style(14, 19, -0.2, true),
     labelSmall = style(12, 16, -0.1, true)
 )
-internal val controlShape = RoundedCornerShape(16.dp)
-internal val sheetShape = RoundedCornerShape(23.dp)
+internal val controlShape = RoundedCornerShape(13.dp)
+internal val sheetShape = RoundedCornerShape(20.dp)
 
 internal val LocalFollowSystem = compositionLocalOf { false }
 internal val LocalSetFollowSystem = compositionLocalOf<(Boolean) -> Unit> { error("Missing theme") }

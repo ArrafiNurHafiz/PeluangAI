@@ -95,6 +95,7 @@ private fun WorkTerms(record: JSONObject) {
     Hint("Anda sebagai $role · Permintaan #${record.getLong("request_id")}")
     Fact("Mulai", "${wib(record.text("starts_at"))} WIB")
     Fact("Selesai", "${wib(record.text("ends_at"))} WIB")
+    QualityTerms(record)
     var expanded by remember { mutableStateOf(false) }
     Secondary(if (expanded) "Ringkas permintaan" else "Rincian permintaan") { expanded = !expanded }
     if (expanded) {
@@ -141,7 +142,7 @@ private fun ShortageDraft(model: AppModel, record: JSONObject, shortage: Long) {
 
 @Composable
 fun Proposals(model: AppModel) {
-    var selected by remember { mutableStateOf<Long?>(null) }
+    var selected by remember { mutableStateOf(model.targetId) }
     val id = selected
     if (id == null) {
         PlanningList(model, proposals = true) { selected = it }
@@ -193,7 +194,8 @@ private fun ProposalDetail(model: AppModel, plan: JSONObject, newVersion: (Long)
             else Fact("Sisa anggaran", rupiah(budget - total))
         }
     }
-    ShortageDraft(model, plan, shortage)
+    if (plan.isNull("recovery_incident_id")) ShortageDraft(model, plan, shortage)
+    val budgetReady = if (owner && active && !plan.isNull("recovery_incident_id")) RecoveryBudget(model, plan) else true
     Block("Jadwal dan permintaan") {
         Fact("Batas konfirmasi", "${wib(plan.text("expires_at"))} WIB")
         Fact("Tenggat permintaan", "${wib(plan.text("deadline"))} WIB")
@@ -214,11 +216,12 @@ private fun ProposalDetail(model: AppModel, plan: JSONObject, newVersion: (Long)
                     Fact("Hemat", rupiah((original - rate) * quantity))
                 }
                 if (part.text("note").isNotEmpty()) Text("Catatan: ${part.text("note")}")
+                if (owner && !unit.equals("hari", ignoreCase = true)) ProposalBusiness(model, part.getLong("provider_id"))
                 if (!owner && active && rate > 0) PriceOffer(model, id, part, unit, newVersion)
             }
         }
     }
-    ProposalDecisions(model, plan, allocations)
+    ProposalDecisions(model, plan, allocations, budgetReady)
 }
 
 @Composable
@@ -258,7 +261,7 @@ private fun PriceOffer(model: AppModel, proposalId: Long, part: JSONObject, unit
 private fun String.validText(limit: Int) = '\u0000' !in this && codePointCount(0, length) <= limit
 
 @Composable
-private fun ProposalDecisions(model: AppModel, plan: JSONObject, allocations: List<JSONObject>) {
+private fun ProposalDecisions(model: AppModel, plan: JSONObject, allocations: List<JSONObject>, budgetReady: Boolean) {
     val id = plan.getLong("id")
     val owner = plan.getBoolean("is_owner")
     val ownerId = plan.getLong("owner_id")
@@ -288,7 +291,7 @@ private fun ProposalDecisions(model: AppModel, plan: JSONObject, allocations: Li
             Action("Buka daftar pesanan") { model.open(Page.Orders) }
         } else if (plan.text("status") == "active") {
             HorizontalDivider()
-            if (owner && plan.getBoolean("can_confirm")) {
+            if (owner && budgetReady && plan.getBoolean("can_confirm")) {
                 Notice("Semua pihak sudah setuju. Konfirmasikan sebelum ${wib(plan.text("expires_at"))} WIB.")
                 ConfirmAction("Konfirmasi pesanan", "Pesan semua alokasi senilai ${rupiah(plan.getLong("total_idr"))}? Kuota slot akan dicadangkan.") {
                     model.submit("Pesanan dikonfirmasi.") { api -> orderId = api.confirm(id).getLong("order_id") }
@@ -297,7 +300,7 @@ private fun ProposalDecisions(model: AppModel, plan: JSONObject, allocations: Li
                 Hint(if (owner) "Anda bisa mengonfirmasi setelah jumlah terpenuhi, biaya sesuai anggaran, dan semua pihak setuju."
                     else "Persetujuan berlaku untuk versi ini saja. Hanya pemesan yang bisa mengonfirmasi pesanan.")
                 if (decisions[myId] == null) {
-                    Action("Setujui usulan") {
+                    Action("Setujui usulan", enabled = budgetReady) {
                         model.submit("Usulan disetujui.") { api -> api.post("proposals/$id/decision", json("approved" to true)) }
                     }
                 }
@@ -311,7 +314,7 @@ private fun ProposalDecisions(model: AppModel, plan: JSONObject, allocations: Li
 
 @Composable
 fun Orders(model: AppModel) {
-    var selected by remember { mutableStateOf<Long?>(null) }
+    var selected by remember { mutableStateOf(model.targetId) }
     var selectedTask by remember { mutableStateOf<Long?>(null) }
     val id = selected
     val taskId = selectedTask
@@ -337,7 +340,10 @@ fun Orders(model: AppModel) {
                     Hint("Usulan #${order.getLong("proposal_id")} · Versi ${order.getLong("version")}")
                     WorkTerms(order)
                 }
-                ShortageDraft(model, order, tasks.sumOf { it.getLong("released") })
+                Pickup(order, tasks)
+                if (order.isCateringOrder()) {
+                    if (order.getBoolean("is_owner")) RecoveryOptions(model, tasks) { selectedTask = it }
+                } else ShortageDraft(model, order, tasks.sumOf { it.getLong("released") })
                 Heading(if (order.getBoolean("is_owner")) "Tugas penyedia (${tasks.size})" else "Tugas Anda (${tasks.size})")
                 for (task in tasks) key(task.getLong("id")) {
                     OrderTask(model, order, task, { detail = it }) { selectedTask = task.getLong("id") }
@@ -345,7 +351,12 @@ fun Orders(model: AppModel) {
             } else {
                 val task = tasks.first { it.getLong("id") == taskId }
                 ScreenIntro("Insiden tugas #$taskId", "${order.text("category")} · Slot #${task.getLong("slot_id")} · ${task.statusLabel()}")
-                incidents?.let { TaskIncidents(model, order, task, it) }
+                incidents?.let { rows ->
+                    TaskIncidents(model, order, task, rows) { replacement ->
+                        selected = replacement
+                        selectedTask = null
+                    }
+                }
             }
         }
     }
@@ -364,28 +375,50 @@ private fun OrderTask(
     val original = task.getLong("original_quantity")
     val released = task.getLong("released")
     val quantity = original - released
-    fun transition(action: String, message: String) {
-        model.submit(message) { api -> api.post("tasks/$id/transition", json("action" to action)) }
+    val rental = unit.equals("hari", ignoreCase = true)
+    fun transition(action: String, message: String, inspection: JSONObject? = null) {
+        model.submit(message, refresh = false) { api ->
+            val body = json("action" to action)
+            if (inspection != null) body.put("inspection", inspection)
+            updateOrder(api.post("tasks/$id/transition", body))
+        }
     }
     Block("Tugas #$id · Slot #${task.getLong("slot_id")}") {
         StatusTag(task.statusLabel())
         Fact("Penyedia #${task.getLong("provider_id")}", "$quantity $unit")
         if (released > 0) Hint("Dari $original $unit semula, $released $unit sudah dilepas.")
+        if (!rental) ProductionProgress(model, order, task, updateOrder)
+        InspectionHistory(task, unit)
         when {
             open -> Notice("Tugas tertunda sampai insiden ditutup.")
             !owner && (status == "assigned" || status == "revision") -> {
                 Action("Serahkan hasil") { transition("submit", "Hasil diserahkan untuk diperiksa.") }
             }
             owner && status == "submitted" -> {
-                ConfirmAction("Terima hasil", "Terima $quantity $unit untuk tugas #$id? Hasil tidak dapat direvisi setelah diterima.") {
-                    transition("accept", "Hasil diterima.")
+                val confirmation = "Terima $quantity $unit untuk tugas #$id? Hasil tidak dapat direvisi setelah diterima."
+                val required = order.text("quality_standard").isNotBlank()
+                var inspect by remember(task.text("submitted_at")) { mutableStateOf(false) }
+                if (!required && !rental) {
+                    Toggle("Catat pemeriksaan hasil", inspect) { inspect = it }
                 }
-                Secondary("Minta revisi") { transition("revise", "Revisi diminta.") }
+                if (required || inspect) {
+                    HandoffInspection(order, task) { passed, checks ->
+                        if (passed) ConfirmAction("Terima hasil", confirmation) {
+                            transition("accept", "Hasil diterima.", checks)
+                        } else Secondary("Minta revisi") {
+                            transition("revise", "Pemeriksaan dicatat. Revisi diminta.", checks)
+                        }
+                    }
+                } else {
+                    ConfirmAction("Terima hasil", confirmation) { transition("accept", "Hasil diterima.") }
+                    Secondary("Minta revisi") { transition("revise", "Revisi diminta.") }
+                }
             }
             status == "submitted" -> Hint("Pemesan akan memeriksa hasil Anda.")
             status == "assigned" || status == "revision" -> Hint("Menunggu penyedia menyerahkan hasil.")
         }
-        if (unit.equals("hari", ignoreCase = true)) {
+        if (status == "accepted" && !rental) TaskReview(model, order, task)
+        if (rental) {
             HorizontalDivider()
             Heading("Pengembalian aset")
             if (!task.isNull("returned_at")) {
@@ -414,19 +447,30 @@ private fun OrderTask(
     }
 }
 
-private fun resolutionEffect(quantity: Long, completed: Long, unit: String): String {
+private fun resolutionEffect(
+    quantity: Long, completed: Long, unit: String, waive: Boolean, rate: Long? = null,
+): String {
     val outcome = if (completed == 0L) "tugas dibatalkan" else "hasil $completed $unit diserahkan untuk diperiksa"
-    return "Saat insiden ditutup, $outcome. Kuota yang dilepas: ${quantity - completed} $unit."
+    val released = quantity - completed
+    val amount = if (rate == null) "" else " sebesar ${rupiah(rate * released)}"
+    val cost = when {
+        released == 0L -> ""
+        waive -> " Biaya porsi yang dilepas$amount dibebaskan atas persetujuan kedua pihak. Tidak ada pengembalian dana melalui aplikasi."
+        else -> " Biaya bagian yang dilepas$amount tetap dihitung."
+    }
+    return "Saat insiden ditutup, $outcome. Kuota yang dilepas: $released $unit.$cost"
 }
 
 @Composable
-private fun TaskIncidents(model: AppModel, order: JSONObject, task: JSONObject, incidents: List<JSONObject>) {
+private fun TaskIncidents(
+    model: AppModel, order: JSONObject, task: JSONObject, incidents: List<JSONObject>, openOrder: (Long) -> Unit,
+) {
     val owner = order.getBoolean("is_owner")
     val unit = order.text("unit")
     val quantity = task.getLong("quantity")
     val canReport = task.isNull("returned_at") && task.text("status") != "accepted" && task.text("status") != "cancelled" &&
         incidents.none { it.text("status") == "open" }
-    if (canReport) IncidentForm(model, task.getLong("id"), quantity, unit)
+    val catering = order.isCateringOrder()
     if (incidents.isEmpty()) {
         if (canReport) Hint("Belum ada insiden pada tugas ini.")
         else EmptyMessage("Belum ada insiden pada tugas ini.", "Tugas ini tidak lagi menerima laporan baru.")
@@ -447,13 +491,17 @@ private fun TaskIncidents(model: AppModel, order: JSONObject, task: JSONObject, 
             Fact("Hasil selesai", "$completed $unit")
             Fact(if (owner) "Pemesan (Anda)" else "Pemesan", if (requesterApproved) "Setuju" else "Belum setuju")
             Fact(if (owner) "Penyedia" else "Penyedia (Anda)", if (providerApproved) "Setuju" else "Belum setuju")
+            val waive = incident.optBoolean("waive_cost")
+            val rate = incident.optLong("rate_idr")
             if (incident.text("status") == "open") {
-                val effect = resolutionEffect(quantity, completed, unit)
+                val effect = resolutionEffect(quantity, completed, unit, waive, rate)
                 Notice(effect)
                 val approved = if (owner) requesterApproved else providerApproved
                 if (!approved) {
                     ConfirmAction("Setujui penyelesaian", effect) {
-                        model.submit("Penyelesaian disetujui.") { api -> api.post("incidents/$id/approve") }
+                        model.submit("Penyelesaian disetujui.") { api ->
+                            api.post("incidents/$id/approve", json("waive_cost" to waive))
+                        }
                     }
                 } else if (owner && providerApproved) {
                     ConfirmAction("Tutup insiden", effect) {
@@ -462,18 +510,26 @@ private fun TaskIncidents(model: AppModel, order: JSONObject, task: JSONObject, 
                 } else if (requesterApproved && providerApproved) {
                     Hint("Kedua pihak sudah setuju. Menunggu pemesan menutup insiden.")
                 } else Hint("Pemesan dapat menutup insiden setelah kedua pihak setuju.")
+            } else if (catering && incident.optLong("released_quantity") > 0L) {
+                val released = incident.getLong("released_quantity")
+                Fact("Dilepas", "$released $unit")
+                Fact(if (waive) "Biaya dibebaskan" else "Biaya tetap dihitung", rupiah(rate * released))
+                if (owner) RecoveryReview(model, incidentId = id, openOrder = openOrder)
             }
         }
     }
+    if (canReport) IncidentForm(model, task.getLong("id"), quantity, unit, catering)
 }
 
 @Composable
-private fun IncidentForm(model: AppModel, taskId: Long, quantity: Long, unit: String) {
+private fun IncidentForm(model: AppModel, taskId: Long, quantity: Long, unit: String, catering: Boolean) {
     var description by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var resolution by remember { mutableStateOf("") }
+    var waive by remember { mutableStateOf(false) }
     val completed = amount.toLongOrNull()
     val validAmount = completed != null && completed in 0L..quantity
+    val canWaive = catering && completed != null && completed in 0L until quantity
     val validDescription = description.trim().validText(4000)
     val validResolution = resolution.trim().validText(4000)
     val limitError = "Gunakan maksimal 4.000 karakter tanpa karakter NUL."
@@ -485,7 +541,8 @@ private fun IncidentForm(model: AppModel, taskId: Long, quantity: Long, unit: St
         if (amount.isNotEmpty() && !validAmount) {
             Text("Isi bilangan bulat dari 0 sampai $quantity.", color = MaterialTheme.colorScheme.error)
         } else if (completed != null) {
-            Hint(resolutionEffect(quantity, completed, unit))
+            if (canWaive) Toggle("Usulkan pembebasan biaya porsi yang dilepas", waive) { waive = it }
+            Hint(resolutionEffect(quantity, completed, unit, canWaive && waive))
         } else Hint("Isi 0 jika belum ada hasil. Maksimal $quantity $unit.")
         Field("Usulan penyelesaian", resolution) { resolution = it }
         if (!validResolution) Text(limitError, color = MaterialTheme.colorScheme.error)
@@ -494,6 +551,7 @@ private fun IncidentForm(model: AppModel, taskId: Long, quantity: Long, unit: St
             model.submit("Insiden dilaporkan. Kedua pihak perlu menyetujui penyelesaian.") { api ->
                 api.post("tasks/$taskId/incidents", json(
                     "description" to description.trim(), "completed_quantity" to completed, "resolution" to resolution.trim(),
+                    "waive_cost" to (canWaive && waive),
                 ))
             }
         }

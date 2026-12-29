@@ -10,6 +10,9 @@ SET LOCAL search_path TO peluang_demo;
 \ir 005_price_offers.sql
 \ir 006_rental_returns.sql
 \ir 007_login_limits.sql
+\ir 008_recovery.sql
+\ir 009_production.sql
+\ir 010_trust.sql
 
 -- No password login or administrator in the shared demonstration workspace.
 INSERT INTO users (username, password_hash) VALUES ('demo', '!'), ('dapur_melati', '!');
@@ -28,6 +31,11 @@ INSERT INTO interests (request_id, user_id, slot_id)
 SELECT id, 2, 2 FROM requests WHERE owner_id = 1;
 
 \ir demo_accounts.sql
+
+INSERT INTO businesses(provider_id, name, portfolio)
+SELECT u.id, a.name, 'Contoh menu demo: nasi ayam kotak, Bandung.'
+FROM users u JOIN asset_access aa ON aa.user_id=u.id JOIN assets a ON a.id=aa.asset_id
+WHERE u.username LIKE 'dapur_%' ON CONFLICT (provider_id) DO NOTHING;
 
 GRANT USAGE ON SCHEMA peluang_demo TO :"runtime";
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA peluang_demo TO :"runtime";

@@ -31,14 +31,15 @@ export PUBLIC_ORIGIN='http://127.0.0.1:8000'
 psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 \
   -f ../../db/001_auth_assets.sql -f ../../db/002_profiles.sql -f ../../db/003_requests.sql \
   -f ../../db/004_planning.sql -f ../../db/005_price_offers.sql \
-  -f ../../db/006_rental_returns.sql -f ../../db/007_login_limits.sql
+  -f ../../db/006_rental_returns.sql -f ../../db/007_login_limits.sql \
+  -f ../../db/008_recovery.sql -f ../../db/009_production.sql -f ../../db/010_trust.sql
 .venv/bin/python provision_user.py --bootstrap
 .venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 
 Ganti konfigurasi dengan milik sendiri melalui pengelola rahasia. Buat database dan role terpisah dengan hak minimum; migrasi sekali saja pada database kosong. Bootstrap meminta username dan password lewat terminal dan hanya berhasil jika tabel pengguna masih kosong. Untuk akun tambahan, operator tepercaya dapat menjalankan `.venv/bin/python provision_user.py`; tambahkan `--admin` hanya untuk administrator. Sandi 12–1024 karakter disimpan dengan Argon2. Belum ada pemulihan sandi mandiri jika lupa.
 
-Untuk database yang sudah dimigrasikan hingga `005`, cadangkan lalu jalankan hanya dua `-f` terakhir dalam satu transaksi. Jangan ulangi bootstrap. Role runtime perlu `SELECT`, `INSERT`, `UPDATE` pada tabel aplikasi, `USAGE` pada sequence, serta `DELETE` pada `sessions`, `login_limits`, `asset_access` dan `interests`. Pastikan hak pembaruan `reservations` mencakup `returned_at`.
+Untuk instalasi lama, cadangkan dan hentikan API. Jalankan hanya migrasi yang belum terpasang secara berurutan dalam satu transaksi per skema. Dari `007`, jalankan `008`–`010`. Jika demo sudah terpasang, ulangi migrasi yang diperlukan dengan `SET LOCAL search_path TO peluang_demo` dalam transaksi terpisah. Jangan ulangi bootstrap atau `demo.sql`. Perbarui hak role runtime pada masing-masing skema: `SELECT`, `INSERT`, `UPDATE` pada tabel aplikasi dan `USAGE` pada sequence termasuk yang baru, serta `DELETE` pada `sessions`, `login_limits`, `asset_access` dan `interests` untuk skema utama, hanya `sessions` dan `interests` untuk demo.
 
 Migrasi `006` membatalkan usulan sewa `hari` yang masih aktif. Buat usulan baru dan minta persetujuan ulang. Pesanan lama tidak otomatis dianggap kembali: catat pengembalian aktual dan koreksi slot sewa lama berkapasitas lebih dari satu sebelum dipakai kembali.
 
@@ -78,6 +79,10 @@ Setiap mutasi wajib membawa `Origin` yang sama persis dengan `PUBLIC_ORIGIN` dan
 
 Peserta dapat melihat status persetujuan penyelesaian melalui `GET /api/v1/tasks/{task_id}/incidents`: setiap insiden memiliki boolean `requester_approved` dan `provider_approved`. Persetujuan tetap diberikan oleh masing-masing peserta; hanya pemesan yang dapat menyelesaikan insiden setelah keduanya setuju.
 
+- `GET /overview` menampilkan tindakan dan dampak per akun. `GET /requests/{id}/strategies` tidak membuat versi; `POST /requests/{id}/proposals?strategy=cheapest|fewest|reserve` menghitung ulang saat membuat versi.
+- `GET /tasks/{id}/recovery` menyimulasikan kegagalan. `GET /incidents/{id}/recovery` meninjau biaya dan kandidat. `POST /agent/recovery` menerima salah satu `task_id` atau `incident_id`; hanya angka agregat dan penanda kondisi dikirim ke Hermes atau 9Router, tanpa identitas dan teks bebas. Jika AI gagal, simulasi manual tetap tersedia. `POST /incidents/{id}/recovery` menerbitkan kebutuhan pengganti satu kali, bukan reservasi. `waive_cost` wajib sama saat persetujuan insiden; bawaan `false`.
+- `POST /tasks/{id}/progress` mencatat tahap berurutan. Bila ada `quality_standard`, keputusan penerimaan atau revisi wajib menyertakan `inspection` dengan `submitted_at` yang sesuai. `POST /tasks/{id}/review` hanya setelah diterima. `PUT /businesses/me` mengubah profil dan membatalkan verifikasi. Verifikasi melalui `PUT /admin/businesses/{id}/verification` memerlukan admin independen dan versi terkini.
+
 Keputusan usulan melalui `POST /api/v1/proposals/{id}/decision` memerlukan `approved` berupa boolean JSON `true` atau `false`; nilai lain ditolak dengan 422 dan tidak mencatat keputusan.
 
 `GET /assets` hanya menampilkan aset yang diberikan kepada akun, kecuali administrator. `GET /proposals` memberi `is_owner` dan `can_confirm` saat dibaca; konfirmasi selalu memvalidasi ulang. `GET /orders` menyertakan versi, spesifikasi, wilayah, jadwal dan satuan saat konfirmasi. Penyedia hanya melihat tugasnya. Setiap tugas menunjukkan jumlah semula, kuota yang dilepas dan apakah ada insiden aktif.
@@ -108,7 +113,9 @@ Untuk 9Router di server lain, isi `NINEROUTER_ORIGIN` dengan origin HTTPS teperc
 
 **Tanya asisten**: `POST /api/v1/agent/chat` menerima `message` (1–1.000 karakter) dan `context` opsional dari balasan `ok` terakhir. Pesan dan hingga empat pasang tanya jawab diteruskan ke model melalui Hermes atau 9Router. Jangan sertakan data pribadi. Server memeriksa topik dan jawaban tanpa mengakses pesanan. `refused` dan `unavailable` tidak mengganti konteks. Riwayat tidak disimpan dalam basis data aplikasi. Konteks terikat pada sesi. Untuk banyak proses, atur `PELUANG_CONTEXT_KEY` yang sama di lingkungan proses, bukan di APK. Tanpa kunci ini konteks berakhir saat proses berganti. Rotasi kunci mengharuskan percakapan baru.
 
-Untuk analisis kebutuhan yang sudah disimpan, kirim `POST /agent/turn` dengan `request_id`. Server memeriksa pemilik. Untuk permintaan terbit, server menjalankan `search_candidates` sendiri saat memakai Hermes; 9Router memerlukan pemanggilan fungsi oleh model. Hanya jumlah kandidat dikirim, bukan identitas atau tarif. `operation_id` menghubungkan hasil dengan log, `steps` mencatat panggilan nyata dan `action` menunjukkan tindak lanjut. Server menghitung kapasitas, biaya dan selisih dari penawaran tersimpan.
+Untuk analisis kebutuhan yang sudah disimpan, kirim `POST /agent/turn` dengan `request_id`. Server memeriksa pemilik. Untuk pencarian pada permintaan terbit, 9Router memakai pemanggilan fungsi bawaan. Penghubung Hermes hanya menerima teks: model menerima `splittable` dan harus meminta pencarian lewat JSON `{"tool":"search_candidates","alternative":false}`. `alternative` harus boolean dan hanya mengubah urutan tampilan. Server menentukan pemilik dan permintaan dari sesi dan data tersimpan. Perintah lain atau parameter tambahan ditolak sebelum pencarian. Model menerima jumlah kandidat dan nama kolom yang belum diisi, bukan identitas atau tarif. Jika penilaian model bertentangan dengan hasil pencarian, respons `unavailable` tidak menampilkan kandidat.
+
+`operation_id` menghubungkan hasil dengan log, `steps` mencatat panggilan nyata dan `action` menunjukkan tindak lanjut. Server menghitung kapasitas, biaya dan selisih dari penawaran tersimpan. Analisis tidak membuat usulan atau reservasi.
 
 Jika ada harga khusus aktif, analisis membandingkan versi itu, bukan menghitung ulang dari profil. Model menerima total awal dan baru, anggaran, kekurangan jumlah dan status kelayakan konfirmasi, tanpa identitas atau catatan. AI menentukan hal yang perlu ditinjau lebih dulu; server menampilkan angka dari versi tersimpan. Penawaran dan persetujuan tetap berfungsi tanpa AI.
 

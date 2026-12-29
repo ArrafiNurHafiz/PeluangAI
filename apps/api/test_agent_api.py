@@ -517,19 +517,77 @@ def test_router_tool_failure_and_empty_search_are_distinct(client, router_transp
     assert empty["explanation"] == agent_api.ADVICE["no_candidates"] and empty["steps"][0]["result"] == "ok"
 
 
-@pytest.mark.parametrize("provider", ["tokenhub", "hermes"])
-def test_published_search_stays_local_without_model_tools(client, router_transport, monkeypatch, provider):
+@pytest.fixture
+def hermes_search(client, monkeypatch):
+    http, db = client
+    db.row.update(dict.fromkeys(agent_api.FIELDS, "private-specification"), status="published",
+                  quantity=10, budget_idr=5200, unit="kotak", splittable=True)
+    monkeypatch.setenv("PELUANG_ASSISTANT", "hermes")
+    monkeypatch.setenv("HERMES_ORIGIN", "https://bridge.example.org")
+    monkeypatch.setenv("HERMES_API_KEY", "test-hermes")
+    sent, replies, searches = [], [], []
+
+    async def handle(transport, request):
+        assert str(request.url) == "https://bridge.example.org/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer test-hermes"
+        payload = json.loads(request.content)
+        assert set(payload) == {"model", "messages", "stream"}
+        assert [m["role"] for m in payload["messages"]] == ["system", "user"]
+        sent.append(json.loads(payload["messages"][1]["content"]))
+        return httpx.Response(200, json={"choices": [replies.pop(0)]})
+
+    def eligible(database, request_id, username):
+        searches.append((database is db, request_id, username, len(sent)))
+        return [{"slot_id": 5, "provider_id": 6, "profile_id": 7, "capacity": 10, "rate_idr": 500}]
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    monkeypatch.setattr(planning, "eligible_candidates", eligible)
+    return http, sent, replies, searches
+
+
+def test_hermes_requests_search_before_receiving_only_aggregates(hermes_search):
+    http, sent, replies, searches = hermes_search
+    replies.extend([chat_reply(tool="search_candidates", alternative=True), chat_reply(missing=[], advice="review")])
+    result = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert searches == [(True, 7, "owner", 1)]
+    assert sent == [{"splittable": True}, {"missing": [], "count": 1}]
+    assert result["action"] == "review" and "Sisa anggaran Rp200." in result["explanation"]
+    assert result["steps"][0]["alternative"] and result["steps"][0]["result"] == "ok"
+
+
+@pytest.mark.parametrize("command", [
+    {"tool": "confirm", "alternative": False},
+    {"tool": "search_candidates", "alternative": False, "request_id": 8},
+    {"tool": "search_candidates", "alternative": "false"},
+    {"advice": "review", "missing": []},
+])
+def test_hermes_cannot_choose_orders_or_execute_other_actions(hermes_search, command):
+    http, sent, replies, searches = hermes_search
+    replies.append(chat_reply(**command))
+    result = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert result["status"] == "unavailable" and result["can_retry"]
+    assert not searches and not result["steps"] and not result["candidates"]
+
+
+def test_hermes_inconsistent_review_does_not_expose_candidates(hermes_search):
+    http, sent, replies, searches = hermes_search
+    replies.extend([chat_reply(tool="search_candidates", alternative=False),
+                    chat_reply(missing=[], advice="no_candidates")])
+    result = http.post("/api/v1/agent/turn", json={"request_id": 7}, headers=HEADERS).json()
+    assert len(searches) == 1 and result["steps"][0]["result"] == "ok"
+    assert result["status"] == "unavailable" and result["candidates"] == []
+
+
+def test_tokenhub_search_stays_local_without_model_tools(client, monkeypatch):
     http, db = client
     db.row.update(dict.fromkeys(agent_api.FIELDS, "filled"), status="published")
-    monkeypatch.setenv("PELUANG_ASSISTANT", provider)
+    monkeypatch.setenv("PELUANG_ASSISTANT", "tokenhub")
     monkeypatch.setenv("TOKENHUB_API_KEY", "test-tokenhub")
-    monkeypatch.setenv("HERMES_ORIGIN", "https://bridge.example.org:8443")
-    monkeypatch.setenv("HERMES_API_KEY", "test-hermes")
     monkeypatch.setattr(planning, "eligible_candidates", lambda *args: [])
     sent = []
 
     async def handle(transport, request):
-        assert request.headers["authorization"] == f"Bearer test-{provider}"
+        assert request.headers["authorization"] == "Bearer test-tokenhub"
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"choices": [chat_reply(missing=[], advice="no_candidates")]})
 

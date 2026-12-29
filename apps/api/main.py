@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyCookie
 from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -187,10 +188,13 @@ def readiness() -> dict[str, bool]:
         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=3) as conn:
             conn.execute("SET LOCAL statement_timeout = '2s'")
             tables = ("users sessions login_limits assets asset_access profiles slots requests interests proposals "
-                      "proposal_allocations proposal_decisions orders reservations tasks incidents incident_approvals")
+                      "proposal_allocations proposal_decisions orders reservations tasks incidents incident_approvals "
+                      "task_progress task_inspections businesses task_reviews")
             if not conn.execute("""
                 SELECT EXISTS (SELECT 1 FROM users WHERE is_admin)
                     AND bool_and(to_regclass(name) IS NOT NULL)
+                    AND (SELECT count(*) = 3 FROM pg_attribute WHERE attrelid=to_regclass('requests')
+                         AND attname IN ('recovery_incident_id','recovery_root_id','quality_standard') AND NOT attisdropped)
                     AND EXISTS (SELECT 1 FROM pg_attribute
                                 WHERE attrelid=to_regclass('reservations')
                                   AND attname='returned_at' AND NOT attisdropped)
@@ -251,6 +255,58 @@ def login(payload: Login, request: Request, response: Response, db: DB) -> User:
     return _issue_session(row, response, db)
 
 
+def _renew_catering_demo(db: DB, buyer: int) -> None:
+    """Append a new synthetic exercise only after the previous one ends."""
+    # Serialize competing demo logins before checking the last exercise.
+    db.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (buyer,))
+    previous = db.execute("""
+        SELECT status = 'confirmed' OR deadline <= now() AS ended
+        FROM requests WHERE owner_id = %s AND category = 'Katering' AND region = 'Bandung'
+          AND specification = 'Nasi ayam' AND quantity = 400 AND unit = 'kotak'
+          AND budget_idr = 5000000 AND splittable AND status <> 'draft'
+        ORDER BY id DESC LIMIT 1
+    """, (buyer,)).fetchone()
+    if not previous or not previous["ended"]:
+        return
+
+    # Follow the slot editor's asset lock order. Never move existing slots or
+    # reuse reservations, approvals, or withdrawn interests from another order.
+    kitchens = db.execute("""
+        SELECT a.id AS asset_id, u.id AS provider, seed.capacity, seed.interested
+        FROM (VALUES ('Dapur Sari',150,true), ('Dapur Rasa',150,true), ('Dapur Nusa',100,true),
+                     ('Dapur Laras',120,false), ('Dapur Jaya',180,false)) seed(name,capacity,interested)
+        JOIN assets a ON a.name = seed.name AND a.unit = 'kotak'
+        JOIN asset_access aa ON aa.asset_id = a.id
+        JOIN users u ON u.id = aa.user_id AND u.username = replace(lower(seed.name), ' ', '_')
+        WHERE NOT u.is_admin AND u.password_hash = '!'
+        ORDER BY a.id FOR UPDATE OF a
+    """).fetchall()
+    if len(kitchens) != 5:
+        return
+    db.execute("""
+        WITH kitchens AS (
+            SELECT * FROM jsonb_to_recordset(%s)
+                AS seed(asset_id bigint, provider bigint, capacity integer, interested boolean)
+        ), schedule AS (
+            SELECT greatest(now() + interval '23 days', max(ends_at)) AS start_time
+            FROM slots WHERE asset_id IN (SELECT asset_id FROM kitchens)
+        ), example AS (
+            INSERT INTO requests (owner_id, category, region, specification, unit, quantity, budget_idr,
+                                  starts_at, ends_at, deadline, splittable, status)
+            SELECT %s, 'Katering', 'Bandung', 'Nasi ayam', 'kotak', 400, 5000000, start_time,
+                   start_time + interval '2 hours', now() + interval '21 days', true, 'published'
+            FROM schedule RETURNING id, starts_at, ends_at
+        ), availability AS (
+            INSERT INTO slots (asset_id, starts_at, ends_at, capacity)
+            SELECT asset_id, starts_at, ends_at, capacity FROM kitchens CROSS JOIN example
+            RETURNING id, asset_id
+        )
+        INSERT INTO interests (request_id, user_id, slot_id)
+        SELECT e.id, k.provider, s.id FROM availability s JOIN kitchens k USING (asset_id)
+        CROSS JOIN example e WHERE k.interested
+    """, (Jsonb(kitchens), buyer))
+
+
 @app.post("/api/v1/auth/guest", dependencies=[Depends(csrf)])
 def guest_login(payload: GuestLogin, request: Request, response: Response, db: DB) -> User:
     if os.getenv("PELUANG_DEMO") != "1":
@@ -265,6 +321,8 @@ def guest_login(payload: GuestLogin, request: Request, response: Response, db: D
     """, (payload.username,)).fetchone()
     if not row:
         raise HTTPException(status_code=503, detail="Demo not ready")
+    if payload.username == "panitia":
+        _renew_catering_demo(db, row["id"])
     db.execute("DELETE FROM sessions WHERE user_id = %s AND expires_at <= now()", (row["id"],))
     return _issue_session(row, response, db, demo=True)
 

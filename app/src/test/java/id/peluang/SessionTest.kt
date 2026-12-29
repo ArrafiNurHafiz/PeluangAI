@@ -1,5 +1,7 @@
 package id.peluang
 
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.drawToBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.runBlocking
@@ -91,19 +93,60 @@ class SessionTest {
         ui.onNodeWithText(text).performScrollTo().performClick()
     }
 
+    private fun overview() {
+        server.enqueue(MockResponse().setBody("""{"alerts":[],"impact":[]}"""))
+    }
+
+    private fun capture(name: String, view: android.view.View) {
+        val directory = System.getenv("PELUANG_SCREENSHOTS") ?: return
+        val bitmap = ui.runOnIdle { view.drawToBitmap() }
+        java.io.File(directory, "$name.png").outputStream().use {
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+        }
+    }
+
+    @Test fun urgentTaskOpensCorrectOrderAndReportDistinguishesRecoveredWork() {
+        server.enqueue(MockResponse().setBody("""{"ready":true}"""))
+        server.enqueue(MockResponse().setBody("{}"))
+        server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
+        server.enqueue(MockResponse().setBody("""{"alerts":[{"kind":"incident","id":12,"due":"2030-01-01T01:00:00Z"}],
+            "impact":[{"role":"buyer","quantity":500,"recovered":100,"unit":"kotak","providers":3,"value_idr":4250000,"on_time":400,"timed":500}]}"""))
+        val model = AppModel(serverOrigin = origin) { Api(it, client) }
+        lateinit var view: android.view.View
+        ui.setContent {
+            view = LocalView.current
+            Peluang(model)
+        }
+        ui.waitForIdle()
+        capture("welcome", view)
+        ui.runOnIdle { model.login(origin, "member", "example") {} }
+        awaitText("Laporan pemenuhan")
+        capture("overview", view)
+        tap("Laporan pemenuhan")
+        awaitText("100 kotak")
+        awaitText("Rp4.250.000")
+        server.enqueue(MockResponse().setBody(rental(owner = true)))
+        tap("Tinjau insiden · #12")
+        awaitText("Pengembalian belum tercatat.")
+        repeat(4) { server.takeRequest() }
+        assertEquals("/api/v1/orders/12", server.takeRequest().path)
+    }
+
     private fun enter(page: Page, records: String) {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().setBody("{}"))
         server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
+        overview()
         server.enqueue(MockResponse().setBody(records))
         val model = AppModel(serverOrigin = "") { Api(it, client) }
         ui.setContent { Peluang(model) }
         ui.runOnIdle { model.login(origin, "member", "example") {} }
+        awaitText("Laporan pemenuhan")
         tap(page.title)
         ui.waitUntil(15000) {
-            ui.onAllNodesWithText("Perbarui").fetchSemanticsNodes().isNotEmpty() && server.requestCount >= 4 && !model.busy
+            ui.onAllNodesWithText("Perbarui").fetchSemanticsNodes().isNotEmpty() && server.requestCount >= 5 && !model.busy
         }
-        repeat(4) { server.takeRequest() }
+        repeat(5) { server.takeRequest() }
     }
 
     @Test fun guidedBudgetRecalculatesAfterReturningToQuantityWithoutSaving() {
@@ -122,29 +165,34 @@ class SessionTest {
         ui.onNodeWithText("Jumlah").performTextReplacement("250")
         tap("Lanjut")
         awaitText("Batas per kotak: Rp20.000")
-        assertEquals(4, server.requestCount)
+        assertEquals(5, server.requestCount)
     }
 
     @Test fun previewCanRetryAndRequiresExplicitSaveWithCorrections() {
         enter(Page.Requests, "[]")
         tap("Buat draf dengan AI")
         val input = "300 kotak nasi untuk Bandung, tidak boleh dibagi"
-        ui.onNodeWithText("Ceritakan kebutuhan Anda").performTextInput(input)
+        ui.onNodeWithText("Pesan kebutuhan").performTextInput(input)
         server.enqueue(MockResponse().setBody("""{"status":"unavailable","draft":null,"explanation":"Coba nanti","can_retry":true}"""))
-        tap("Susun draf")
+        tap("Susun draf dengan AI")
         awaitText("Coba nanti")
         ui.onNodeWithText(input).assertExists()
         val draft = """{"category":"Katering","unit":"kotak","quantity":300,"splittable":false,"starts_at":"2030-01-12T01:00:00Z"}"""
         server.enqueue(MockResponse().setBody("""{"status":"ok","draft":$draft,"questions":["Berapa anggarannya?"],"can_retry":false}"""))
-        tap("Coba lagi")
+        tap("Susun draf dengan AI")
+        awaitText("Hasil pembacaan")
+        ui.onNodeWithText("Simpan draf").assertDoesNotExist()
+        tap("Periksa dan lengkapi draf")
         awaitText("Berapa anggarannya?")
         ui.onNodeWithText("2030-01-12 08:00").assertExists()
         repeat(2) {
             val request = server.takeRequest()
             assertEquals("/api/v1/agent/extract", request.path)
-            assertEquals(input, JSONObject(request.body.readUtf8()).getString("message"))
+            val sent = JSONObject(request.body.readUtf8())
+            assertEquals(input, sent.getString("message"))
+            assertTrue(sent.getBoolean("use_ai"))
         }
-        assertEquals(6, server.requestCount)
+        assertEquals(7, server.requestCount)
         ui.onNodeWithText("Jumlah").performTextReplacement("240")
         val saved = JSONObject(draft).put("id", 43).put("status", "draft").put("quantity", 240)
         server.enqueue(MockResponse().setBody(saved.toString()))
@@ -176,7 +224,7 @@ class SessionTest {
         val turn = server.takeRequest()
         assertEquals("/api/v1/agent/turn", turn.path)
         assertEquals(4, JSONObject(turn.body.readUtf8()).getInt("request_id"))
-        assertEquals(6, server.requestCount)
+        assertEquals(7, server.requestCount)
     }
 
     private fun rental(owner: Boolean, returned: Boolean = false) = """
@@ -195,7 +243,7 @@ class SessionTest {
         tap("Lihat pesanan #12")
         tap("Catat pengembalian")
         ui.onNodeWithText("Batal").performClick()
-        assertEquals(5, server.requestCount)
+        assertEquals(6, server.requestCount)
         fun confirm() {
             tap("Catat pengembalian")
             ui.onNode(hasText("Catat pengembalian") and hasAnyAncestor(isDialog())).performClick()
@@ -246,9 +294,11 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().setBody("{}"))
         server.enqueue(MockResponse().setBody("""{"username":"member","is_admin":false}"""))
+        overview()
         val model = AppModel(serverOrigin = origin) { Api(it, client) }
         ui.setContent { Peluang(model) }
         ui.runOnIdle { model.login(origin, "member", "example") {} }
+        awaitText("Laporan pemenuhan")
         tap("Tanya Asisten AI")
         val draft = "Bagaimana menghitung anggaran?"
         ui.onNodeWithText("Pesan Anda").performTextInput(draft)
@@ -257,9 +307,9 @@ class SessionTest {
         awaitText("Buka kebutuhan")
         tap("Tanya asisten")
         ui.onNodeWithText(draft).assertExists()
-        repeat(3) { server.takeRequest() }
+        repeat(4) { server.takeRequest() }
         assertEquals("/api/v1/requests", server.takeRequest().path)
-        assertEquals(4, server.requestCount)
+        assertEquals(5, server.requestCount)
     }
 
     @Test fun selectingDemoProfilesNeverSendsCredentials() {
@@ -267,6 +317,7 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo.test; Secure; HttpOnly; Path=/").setBody(guest))
         server.enqueue(MockResponse().setBody(guest))
+        overview()
         server.enqueue(MockResponse().setResponseCode(204))
         val model = AppModel(serverOrigin = origin) { Api(it, client) }
         ui.setContent { Peluang(model) }
@@ -284,6 +335,8 @@ class SessionTest {
         assertEquals(origin, request.getHeader("Origin"))
         assertEquals("""{"username":"panitia"}""", request.body.readUtf8())
         assertEquals("peluang_session=demo.test", server.takeRequest().getHeader("Cookie"))
+        awaitText("Laporan pemenuhan")
+        assertEquals("/api/v1/overview", server.takeRequest().path)
         ui.onNodeWithText("Keluar").performClick()
         awaitText("Mulai")
         assertFalse(model.isDemo)
@@ -293,6 +346,7 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo.next; Secure; HttpOnly; Path=/").setBody(supplier))
         server.enqueue(MockResponse().setBody(supplier))
+        overview()
         tap("Mulai")
         tap("Dapur Jaya")
         awaitText("Halo, Dapur Jaya")
@@ -322,6 +376,7 @@ class SessionTest {
         server.enqueue(MockResponse().setBody("""{"ready":true}"""))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "peluang_session=demo; Secure; HttpOnly; Path=/").setBody("""{"username":"buyer","is_admin":false}"""))
         server.enqueue(MockResponse().setBody("""{"username":"buyer","is_admin":false}"""))
+        overview()
         server.enqueue(MockResponse().setResponseCode(401))
         val model = AppModel(serverOrigin = "") { Api(it, client) }
         ui.setContent { Peluang(model) }
@@ -332,6 +387,7 @@ class SessionTest {
         ui.onNodeWithText("Kata sandi").performTextInput("example")
         ui.onNodeWithText("Masuk").performScrollTo().performClick()
         ui.waitUntil(15000) { ui.onAllNodesWithText("Kebutuhan").fetchSemanticsNodes().isNotEmpty() }
+        awaitText("Laporan pemenuhan")
         ui.onNodeWithText("Kebutuhan").performScrollTo().performClick()
         awaitText("Mulai")
         ui.onNodeWithText("Sesi berakhir. Masuk kembali.").assertExists()

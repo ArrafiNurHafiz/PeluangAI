@@ -2,22 +2,17 @@ package id.peluang
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -37,7 +32,6 @@ internal val demoSuppliers = mapOf(
 )
 
 private enum class Entry { Welcome, Profiles, Password }
-private val scenes = listOf(R.drawable.welcome_team, R.drawable.welcome_local, R.drawable.welcome_table)
 
 @Composable
 internal fun Login(model: AppModel) {
@@ -70,15 +64,14 @@ internal fun Login(model: AppModel) {
         SessionNotice(model)
         key(entry) {
             val enter = remember { Animatable(0f) }
-            LaunchedEffect(Unit) { enter.animateTo(1f, tween(360)) }
+            LaunchedEffect(Unit) { enter.animateTo(1f, tween(190)) }
             Column(Modifier.fillMaxWidth().graphicsLayer {
-                translationX = size.width * (1 - enter.value)
+                translationY = 8.dp.toPx() * (1 - enter.value)
             }.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 val guest = entry == Entry.Profiles
                 if (guest) {
-                    StepTrack(.08f)
-                    ScreenIntro("Pakai profil yang mana?", "Demo 30 menit. Data dipakai bersama, jangan isi data pribadi.")
+                    ScreenIntro("Coba sebagai siapa?", "Demo 30 menit dengan data bersama. Jangan masukkan data pribadi.")
                 } else ScreenIntro("Masuk ke akunmu")
                 if (!configured) {
                     Hint("Gunakan alamat HTTPS dari administrator. Alamat disimpan setelah Anda masuk.")
@@ -116,52 +109,29 @@ internal fun Login(model: AppModel) {
 @Composable
 private fun Welcome(model: AppModel, profiles: () -> Unit, login: () -> Unit) {
     var info by remember { mutableStateOf(false) }
-    val dark = Color(0xFF111111)
-    val phase by rememberInfiniteTransition(label = "Suasana").animateFloat(
-        initialValue = 0f, targetValue = scenes.size.toFloat(),
-        animationSpec = infiniteRepeatable(tween(5300 * scenes.size, easing = LinearEasing)), label = "Foto")
-    val current by remember { derivedStateOf { phase.toInt() % scenes.size } }
-    Box(Modifier.fillMaxSize().background(dark)) {
-        Box(Modifier.fillMaxWidth().fillMaxHeight(.79f).clipToBounds()) {
-            Crossfade(current, animationSpec = tween(700), label = "Pergantian foto") { i ->
-                Image(painterResource(scenes[i]), null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        val zoom = 1f + .08f * (phase - i).coerceIn(0f, 1f)
-                        scaleX = zoom
-                        scaleY = zoom
-                    })
+    Column(Modifier.safeDrawingPadding().wrapContentWidth(Alignment.CenterHorizontally)
+        .widthIn(max = 540.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(34.dp))
+            Text("PeluangAI", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            IconButton({ info = true }, Modifier.semantics { contentDescription = "Tentang PeluangAI" }) {
+                Glyph(Mark.Info, MaterialTheme.colorScheme.primary)
             }
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x44000000),
-                .32f to Color.Transparent, .54f to Color.Transparent, .72f to Color(0x600C0804), 1f to dark)))
         }
-        Column(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().widthIn(max = 500.dp).fillMaxWidth()
-            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            if (model.message.isNotEmpty()) {
-                SessionNotice(model)
-                Spacer(Modifier.height(16.dp))
-            }
-            Text("Satu pesanan besar.\nKita kerjakan bersama.", fontFamily = editorial,
-                fontSize = 37.sp, lineHeight = 40.sp, letterSpacing = (-1).sp,
-                textAlign = TextAlign.Center, color = Color.White)
-            Spacer(Modifier.height(28.dp))
-            Button(profiles, Modifier.fillMaxWidth().heightIn(min = 52.dp).background(buttonInk, CircleShape),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White)) {
-                Text("Mulai")
-            }
-            Spacer(Modifier.height(9.dp))
-            Button(login, Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = dark)) {
-                Text("Saya sudah punya akun", textAlign = TextAlign.Center)
-            }
-            Spacer(Modifier.height(18.dp))
-            Text("PeluangAI · Pesan dan bekerja sama dengan usaha lokal", style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center, color = Color(0xFFCCC7C2))
-        }
-        IconButton({ info = true }, Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(14.dp)
-            .background(Color.White, CircleShape).semantics { contentDescription = "Tentang PeluangAI" }) {
-            Glyph(Mark.Info, dark)
-        }
+        Image(painterResource(R.drawable.welcome_local), null, contentScale = ContentScale.Crop,
+            alignment = androidx.compose.ui.BiasAlignment(0f, -.45f),
+            modifier = Modifier.fillMaxWidth().aspectRatio(1.25f).clip(sheetShape))
+        if (model.message.isNotEmpty()) SessionNotice(model)
+        Text("Satu pesanan besar.\nDikerjakan bersama.", fontFamily = editorial,
+            fontSize = 40.sp, lineHeight = 43.sp, letterSpacing = (-.8).sp, color = MaterialTheme.colorScheme.primary)
+        Text("Bagi pesanan ke dapur lokal, pantau persiapannya, dan cari pengganti jika ada kendala.",
+            style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Action("Mulai", onClick = profiles)
+        Secondary("Saya sudah punya akun", onClick = login)
+        Hint("Pilih Mulai untuk mencoba demo tanpa akun.")
     }
     if (info) ModalBottomSheet(onDismissRequest = { info = false }, containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),

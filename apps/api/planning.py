@@ -2,10 +2,11 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from main import DB, CurrentUser, csrf
 from profiles import Rate
+from recovery import WaiverDecision, catering, check_recovery, lock_recovery_family
 from requests_api import AVAILABLE, MATCH_TERMS
 
 router = APIRouter(prefix="/api/v1", tags=["planning"])
@@ -23,9 +24,19 @@ class PriceOffer(BaseModel):
     note: str = Field(default="", max_length=300, pattern=r"^[^\x00]*$")
 
 
+class Inspection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    submitted_at: AwareDatetime | None
+    received_quantity: int = Field(strict=True, ge=0, le=100000)
+    packaging_ok: bool = Field(strict=True)
+    standard_ok: bool = Field(strict=True)
+    note: str = Field(default="", max_length=500, pattern=r"^[^\x00]*$")
+
+
 class TaskUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["submit", "accept", "revise"]
+    inspection: Inspection | None = None
 
 
 class IncidentInput(BaseModel):
@@ -33,6 +44,7 @@ class IncidentInput(BaseModel):
     description: str = Field(min_length=1, max_length=4000)
     completed_quantity: int = Field(ge=0, le=100000, strict=True)
     resolution: str = Field(min_length=1, max_length=4000)
+    waive_cost: bool = Field(default=False, strict=True)
 
     @field_validator("description", "resolution")
     @classmethod
@@ -153,6 +165,8 @@ WORK_TERMS = """
     p.request_snapshot->>'category' AS category,
     p.request_snapshot->>'region' AS region,
     p.request_snapshot->>'specification' AS specification,
+    p.request_snapshot->>'quality_standard' AS quality_standard,
+    (p.request_snapshot->>'recovery_incident_id')::bigint AS recovery_incident_id,
     p.request_snapshot->>'unit' AS unit,
     (p.request_snapshot->>'starts_at')::timestamptz AS starts_at,
     (p.request_snapshot->>'ends_at')::timestamptz AS ends_at
@@ -237,14 +251,17 @@ def active_proposal(db, proposal_id: int):
 
 
 @router.post("/requests/{request_id}/proposals", dependencies=[Depends(csrf)], status_code=201)
-def create_proposal(request_id: int, user: CurrentUser, db: DB):
+def create_proposal(request_id: int, user: CurrentUser, db: DB,
+                    strategy: Literal["cheapest", "fewest", "reserve"] = "cheapest"):
+    from strategies import allocate_strategy
+
     uid = user_id(db, user.username)
     request = owner_request(db, request_id, uid, lock=True)
     if request["status"] != "published" or not db.execute("SELECT deadline > clock_timestamp() AS valid FROM requests WHERE id=%s", (request_id,)).fetchone()["valid"]:
         fail(409, "Request is not open")
     lock_interested_assets(db, request_id)
     offers = candidates(db, request_id)
-    allocations, shortage = allocate_offers(request["quantity"], request["splittable"], offers)
+    allocations, shortage = allocate_strategy(request, offers, strategy)
     total = sum(amount * offer["rate_idr"] for offer, amount in allocations)
     proposal_id = _new_version(db, request_id, total, shortage)
     for offer, amount in allocations:
@@ -347,6 +364,8 @@ def confirm_proposal(proposal_id: int, user: CurrentUser, db: DB,
         return {"order_id": previous["id"]}
     if db.execute("SELECT 1 FROM orders WHERE request_id=%s", (request["id"],)).fetchone():
         fail(409, "Request already confirmed")
+    if request["recovery_incident_id"] is not None:
+        lock_recovery_family(db, request["id"])
     lock_interested_assets(db, request["id"])
     # All slot locks precede proposal lock, matching asset-change triggers.
     db.execute("SELECT s.id FROM slots s JOIN proposal_allocations a ON a.slot_id=s.id WHERE a.proposal_id=%s ORDER BY s.id FOR UPDATE OF s", (proposal_id,)).fetchall()
@@ -367,6 +386,8 @@ def confirm_proposal(proposal_id: int, user: CurrentUser, db: DB,
         if previous["proposal_id"] != proposal_id:
             fail(409, "Idempotency key already used")
         return {"order_id": previous["id"]}
+    if request["recovery_incident_id"] is not None:
+        check_recovery(db, request, proposal["total_idr"])
     valid = db.execute("""
         SELECT p.expires_at > clock_timestamp() AND r.deadline > clock_timestamp() AS valid
         FROM proposals p JOIN requests r ON r.id=p.request_id WHERE p.id=%s
@@ -407,12 +428,40 @@ def _orders(db, uid: int, order_id: int | None = None):
                    'id', t.id, 'provider_id', t.provider_id, 'quantity', t.quantity,
                    'status', t.status, 'slot_id', r.slot_id, 'released', r.released,
                    'original_quantity', r.quantity, 'returned_at', r.returned_at,
-                   'has_open_incident', EXISTS (
-                       SELECT 1 FROM incidents i WHERE i.task_id=t.id AND i.status='open'
-                   )
-               ) ORDER BY t.id) AS tasks
+                   'stage', t.stage, 'submitted_at', t.submitted_at, 'accepted_at', t.accepted_at,
+                   'has_open_incident', i.id IS NOT NULL, 'warning', risk.warning,
+                   'review', CASE WHEN tr.task_id IS NOT NULL THEN
+                       jsonb_build_object('rating', tr.rating, 'comment', tr.comment) END,
+                   'checkpoints', COALESCE((
+                       SELECT jsonb_agg(jsonb_build_object('stage', c.stage, 'recorded_at', c.recorded_at)
+                                        ORDER BY c.recorded_at)
+                       FROM task_progress c WHERE c.task_id=t.id
+                   ), '[]'::jsonb),
+                   'inspections', COALESCE((
+                       SELECT jsonb_agg(to_jsonb(h) - 'task_id' - 'id' ORDER BY h.id)
+                       FROM task_inspections h WHERE h.task_id=t.id
+                   ), '[]'::jsonb)
+               ) ORDER BY (i.id IS NOT NULL) DESC, (risk.warning IS NOT NULL) DESC, t.id) AS tasks
         FROM orders o JOIN proposals p ON p.id=o.proposal_id
         JOIN tasks t ON t.order_id=o.id JOIN reservations r ON r.id=t.reservation_id
+        LEFT JOIN incidents i ON i.task_id=t.id AND i.status='open'
+        LEFT JOIN task_reviews tr ON tr.task_id=t.id
+        CROSS JOIN LATERAL (
+            SELECT (p.request_snapshot->>'ends_at')::timestamptz AS due,
+                   (p.request_snapshot->>'starts_at')::timestamptz AS starts
+        ) schedule
+        CROSS JOIN LATERAL (
+            SELECT CASE
+                WHEN t.status IN ('accepted','cancelled') OR i.id IS NOT NULL
+                  OR lower(p.request_snapshot->>'unit')='hari' THEN NULL
+                WHEN t.status='submitted' THEN CASE WHEN t.submitted_at > schedule.due THEN 'submitted_late' END
+                WHEN t.status='assigned' AND t.stage='pending' THEN CASE
+                    WHEN statement_timestamp() > schedule.due THEN 'overdue_unreported'
+                    WHEN statement_timestamp() >= schedule.starts THEN 'unreported' END
+                WHEN statement_timestamp() > schedule.due THEN 'overdue'
+                WHEN statement_timestamp() >= schedule.due - interval '30 minutes' THEN 'due_soon'
+            END AS warning
+        ) risk
         WHERE (o.owner_id=%(uid)s OR t.provider_id=%(uid)s)
           AND (%(order_id)s::bigint IS NULL OR o.id=%(order_id)s)
         GROUP BY o.id, p.id ORDER BY o.id DESC
@@ -464,14 +513,56 @@ def transition_task(task_id: int, payload: TaskUpdate, user: CurrentUser, db: DB
         fail(403, "Not authorized for this task action")
     if db.execute("SELECT 1 FROM incidents WHERE task_id=%s AND status='open'", (task_id,)).fetchone():
         fail(409, "Resolve the open incident first")
+    check = payload.inspection
     if payload.action == "submit" and task["status"] in ("assigned", "revision"):
-        state = "submitted"
+        if check is not None:
+            fail(422, "Pemeriksaan hanya dapat diisi penerima.")
+        db.execute("UPDATE tasks SET status='submitted', submitted_at=clock_timestamp() WHERE id=%s", (task_id,))
     elif payload.action in ("accept", "revise") and task["status"] == "submitted":
-        state = "accepted" if payload.action == "accept" else "revision"
+        accepting = payload.action == "accept"
+        if check is None:
+            standard = db.execute("SELECT request_snapshot->>'quality_standard' AS value FROM proposals WHERE id=%s",
+                                  (order["proposal_id"],)).fetchone()["value"]
+            if standard is not None:
+                fail(422, "Periksa jumlah, kemasan, dan kesesuaian sebelum mengambil keputusan.")
+        else:
+            if check.submitted_at != task["submitted_at"]:
+                fail(409, "Hasil sudah berubah. Perbarui pesanan dan periksa kembali.")
+            passed = check.received_quantity == task["quantity"] and check.packaging_ok and check.standard_ok
+            if accepting != passed:
+                fail(422, "Terima hasil hanya jika semua pemeriksaan sesuai. Jika tidak, minta revisi.")
+            db.execute("""
+                INSERT INTO task_inspections(task_id, submitted_at, expected_quantity, received_quantity,
+                                             packaging_ok, standard_ok, note)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (task_id, task["submitted_at"], task["quantity"], check.received_quantity,
+                  check.packaging_ok, check.standard_ok, check.note))
+        if accepting:
+            db.execute("UPDATE tasks SET status='accepted', accepted_at=clock_timestamp() WHERE id=%s", (task_id,))
+        else:
+            db.execute("UPDATE tasks SET status='revision' WHERE id=%s", (task_id,))
     else:
         fail(409, "Invalid task transition")
-    db.execute("UPDATE tasks SET status=%s WHERE id=%s", (state, task_id))
-    finish_order_if_complete(db, order["id"])
+    if payload.action == "accept":
+        finish_order_if_complete(db, order["id"])
+        # A release alone cannot complete an order. Serialize the last
+        # handoffs across siblings before counting accepted portions.
+        family = db.execute("""
+            SELECT coalesce(r.recovery_root_id, r.id) AS root_id FROM requests r
+            WHERE r.id=%s AND (r.recovery_root_id IS NOT NULL OR EXISTS (
+                SELECT FROM requests child WHERE child.recovery_root_id=r.id))
+        """, (order["request_id"],)).fetchone()
+        if family:
+            root = family["root_id"]
+            lock_recovery_family(db, root)
+            db.execute("""
+                UPDATE orders SET status='completed' WHERE status='active'
+                  AND request_id IN (SELECT id FROM requests WHERE id=%(root)s OR recovery_root_id=%(root)s)
+                  AND (SELECT quantity FROM requests WHERE id=%(root)s) = (
+                      SELECT sum(t.quantity) FROM tasks t JOIN orders o ON o.id=t.order_id
+                      JOIN requests r ON r.id=o.request_id
+                      WHERE t.status='accepted' AND (r.id=%(root)s OR r.recovery_root_id=%(root)s))
+            """, {"root": root})
     return order_view(db, order["id"], uid)
 
 
@@ -520,7 +611,14 @@ def create_incident(task_id: int, payload: IncidentInput, user: CurrentUser, db:
         fail(409, "Rental already returned")
     if db.execute("SELECT 1 FROM incidents WHERE task_id=%s AND status='open'", (task_id,)).fetchone():
         fail(409, "Task already has an open incident")
-    incident = db.execute("INSERT INTO incidents(task_id,created_by,description,completed_quantity,resolution,status) VALUES (%s,%s,%s,%s,%s,'open') RETURNING *", (task_id, uid, payload.description, payload.completed_quantity, payload.resolution)).fetchone()
+    if payload.waive_cost:
+        request = db.execute("SELECT category,unit FROM requests WHERE id=%s", (order["request_id"],)).fetchone()
+        if payload.completed_quantity == task["quantity"] or not catering(request["category"], request["unit"]):
+            fail(409, "Biaya hanya dapat dibebaskan untuk porsi katering yang dilepas.")
+    incident = db.execute("""
+        INSERT INTO incidents(task_id,created_by,description,completed_quantity,resolution,waive_cost,status)
+        VALUES (%s,%s,%s,%s,%s,%s,'open') RETURNING *
+    """, (task_id, uid, payload.description, payload.completed_quantity, payload.resolution, payload.waive_cost)).fetchone()
     return incident
 
 
@@ -533,15 +631,18 @@ def list_incidents(task_id: int, user: CurrentUser, db: DB):
     if uid not in (row["owner_id"], row["provider_id"]):
         fail(403, "Not a task participant")
     return db.execute("""
-        SELECT i.*,
+        SELECT i.*,a.rate_idr,
                EXISTS (SELECT 1 FROM incident_approvals a WHERE a.incident_id=i.id AND a.user_id=%s) AS requester_approved,
                EXISTS (SELECT 1 FROM incident_approvals a WHERE a.incident_id=i.id AND a.user_id=%s) AS provider_approved
-        FROM incidents i WHERE i.task_id=%s ORDER BY i.id
+        FROM incidents i JOIN tasks t ON t.id=i.task_id
+        JOIN orders o ON o.id=t.order_id JOIN reservations held ON held.id=t.reservation_id
+        JOIN proposal_allocations a ON a.proposal_id=o.proposal_id AND a.slot_id=held.slot_id
+        WHERE i.task_id=%s ORDER BY i.id
     """, (row["owner_id"], row["provider_id"], task_id)).fetchall()
 
 
 @router.post("/incidents/{incident_id}/approve", dependencies=[Depends(csrf)])
-def approve_incident(incident_id: int, user: CurrentUser, db: DB):
+def approve_incident(incident_id: int, user: CurrentUser, db: DB, payload: WaiverDecision | None = None):
     uid = user_id(db, user.username)
     row = db.execute("SELECT task_id FROM incidents WHERE id=%s", (incident_id,)).fetchone()
     if row is None:
@@ -552,6 +653,9 @@ def approve_incident(incident_id: int, user: CurrentUser, db: DB):
         fail(403, "Not an incident participant")
     if incident["status"] != "open":
         fail(409, "Incident already resolved")
+    # Older clients never saw the waiver. Their bodyless approval is safe only without one.
+    if incident["waive_cost"] != (payload.waive_cost if payload else False):
+        fail(409, "Periksa dan setujui ketentuan biaya porsi yang dilepas.")
     db.execute("INSERT INTO incident_approvals(incident_id,user_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", (incident_id, uid))
     return {"id": incident_id, "status": "open"}
 
@@ -573,12 +677,19 @@ def resolve_incident(incident_id: int, user: CurrentUser, db: DB):
         fail(409, "Both participants must approve the resolution")
     reservation = db.execute("SELECT * FROM reservations WHERE id=%s FOR UPDATE", (task["reservation_id"],)).fetchone()
     released = task["quantity"] - incident["completed_quantity"]
+    if released:
+        lock_recovery_family(db, order["request_id"])
     _release_capacity(db, reservation["slot_id"], released)
     db.execute("UPDATE reservations SET released=released+%s WHERE id=%s", (released, reservation["id"]))
     # Completed work remains available for the requester to accept; zero work is cancelled.
     state = 'submitted' if incident["completed_quantity"] else 'cancelled'
-    db.execute("UPDATE tasks SET status=%s, quantity=%s WHERE id=%s",
-               (state, incident["completed_quantity"] or task["quantity"], task["id"]))
-    db.execute("UPDATE incidents SET status='resolved' WHERE id=%s", (incident_id,))
+    db.execute("""
+        UPDATE tasks SET status=%s, quantity=%s, submitted_at=CASE
+            WHEN %s='cancelled' THEN NULL
+            WHEN status='submitted' THEN submitted_at
+            ELSE clock_timestamp() END
+        WHERE id=%s
+    """, (state, incident["completed_quantity"] or task["quantity"], state, task["id"]))
+    db.execute("UPDATE incidents SET status='resolved', released_quantity=%s WHERE id=%s", (released, incident_id))
     finish_order_if_complete(db, order["id"])
     return order_view(db, order["id"], uid)

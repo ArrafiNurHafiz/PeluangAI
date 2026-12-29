@@ -50,11 +50,11 @@ fun Peluang(model: AppModel) {
                     key(page) {
                         val scroll = rememberScrollState()
                         val enter = remember { Animatable(0f) }
-                        LaunchedEffect(Unit) { enter.animateTo(1f, tween(340)) }
+                        LaunchedEffect(Unit) { enter.animateTo(1f, tween(190)) }
                         CompositionLocalProvider(LocalPageScroll provides scroll) {
                             Column(Modifier.weight(1f).fillMaxWidth().graphicsLayer {
-                                translationX = (1f - enter.value) * size.width * (if (inSection) .28f else -.16f)
-                                alpha = .5f + .5f * enter.value
+                                translationY = (1f - enter.value) * 8.dp.toPx()
+                                alpha = .8f + .2f * enter.value
                             }.verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 when (page) {
@@ -118,12 +118,14 @@ private val destinations = listOf(
 @Composable
 private fun BottomBar(model: AppModel) {
     HorizontalDivider()
-    NavigationBar(containerColor = MaterialTheme.colorScheme.background, windowInsets = WindowInsets(0)) {
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0)) {
         for ((page, icon, title) in destinations) {
             NavigationBarItem(selected = model.page == page, onClick = {
                 if (model.page != page) model.open(page)
             }, enabled = !model.busy, icon = { Glyph(icon) },
-                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.surface),
+                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.primary),
                 label = { Text(title, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall) })
         }
     }
@@ -138,15 +140,13 @@ private fun Menu(model: AppModel) {
         model.isAdmin -> "Administrator"
         else -> "Kelola pesanan dan usahamu."
     })
-    AccentPanel("Untukmu") {
-        MenuTile(Mark.Chat, "Tanya Asisten AI", if (supplier) "Bahas harga dan kapasitas usahamu" else
-            "Hitung anggaran dan temukan mitra") { model.open(Page.Assistant) }
-    }
+    Overview(model)
+    AssistantBanner(model, supplier)
     if (supplier) BusinessMenu(model)
     Heading("Kelola pesanan")
     MenuTile(Mark.Request, Page.Requests.title, "Buat atau terbitkan permintaan") { model.open(Page.Requests) }
     MenuTile(Mark.Split, Page.Proposals.title, "Tinjau harga dan setujui pembagian") { model.open(Page.Proposals) }
-    MenuTile(Mark.Bag, Page.Orders.title, "Cek pengerjaan dan pengembalian") { model.open(Page.Orders) }
+    MenuTile(Mark.Bag, Page.Orders.title, "Pantau produksi, kendala, dan serah terima") { model.open(Page.Orders) }
     if (!supplier) BusinessMenu(model)
     if (!model.isDemo) MenuTile(Mark.User, Page.Account.title,
         if (model.isAdmin) "Kelola anggota dan kata sandi" else "Ubah kata sandi") { model.open(Page.Account) }

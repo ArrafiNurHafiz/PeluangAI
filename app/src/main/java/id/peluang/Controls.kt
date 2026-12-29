@@ -1,10 +1,8 @@
 package id.peluang
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -12,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -111,7 +108,7 @@ internal fun EmptyMessage(title: String, detail: String) {
 
 @Composable
 fun Block(title: String, content: @Composable () -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = sheetShape, shadowElevation = 1.dp) {
+    Surface(Modifier.fillMaxWidth(), shape = sheetShape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Heading(title)
             content()
@@ -122,20 +119,15 @@ fun Block(title: String, content: @Composable () -> Unit) {
 @Composable
 fun Action(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val active = enabled && !LocalBusy.current
-    val gradient = active && MaterialTheme.colorScheme.onPrimary == Color.White
-    val shape = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-    Button(onClick, if (gradient) shape.background(buttonInk, CircleShape) else shape, shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (gradient) Color.Transparent else MaterialTheme.colorScheme.primary,
-            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ), enabled = active) { Text(text, textAlign = TextAlign.Center) }
+    Button(onClick, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = controlShape,
+        enabled = active) { Text(text, textAlign = TextAlign.Center) }
 }
 
 @Composable
 internal fun Secondary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = CircleShape,
+    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = controlShape,
         colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         enabled = enabled && !LocalBusy.current) { Text(text, textAlign = TextAlign.Center) }
 }
 

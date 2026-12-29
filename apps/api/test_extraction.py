@@ -82,7 +82,7 @@ def test_review_is_a_request_draft_not_a_publication(api, caplog):
     assert body["status"] == "ok" and not body["can_retry"]
     assert body["missing"] == body["questions"] == []
     assert body["draft"] == {"category": "Makanan", "region": "Bandung", "specification": "halal", "unit": "kotak",
-                                 "quantity": 300, "budget_idr": 2900000, "splittable": False,
+                                 "quantity": 300, "budget_idr": 2900000, "splittable": False, "quality_standard": "halal",
                                  "starts_at": "2030-01-12T01:00:00Z", "ends_at": "2030-01-12T03:00:00Z",
                                  "deadline": "2030-01-11T08:00:00Z"}
     assert RequestDraft.model_validate(body["draft"]).splittable is False
@@ -103,7 +103,7 @@ def test_never_fills_missing_facts_from_model_guesses(api, when):
     response = client.post(PATH, json={"message": f"100 kotak {when}"}, headers=HEADERS)
     body = response.json()
     assert body["status"] == "ok"
-    assert body["draft"] == {**dict.fromkeys(FIELDS), "unit": "kotak", "quantity": 100}
+    assert body["draft"] == {**dict.fromkeys(FIELDS), "unit": "kotak", "quantity": 100, "quality_standard": None}
     assert body["missing"] == [name for name in FIELDS if name not in ("unit", "quantity")]
     assert body["questions"] == [agent_api.QUESTIONS[name] for name in body["missing"]]
 
@@ -236,3 +236,126 @@ def test_transient_retry_is_bounded(api, second, expected):
     assert body["status"] == expected and len(sent) == 2
     if expected == "ok":
         assert body["draft"]["budget_idr"] == 0 and "budget_idr" not in body["missing"]
+
+
+def test_pasted_chat_can_be_prefilled_without_sending_it_to_ai(api):
+    client, sent, _ = api
+    message = ("Katering di Bandung, butuh 500 nasi box ayam bakar.\r\n"
+               "Halal, tanpa kacang dan susu. Anggaran Rp12,5 juta.\n"
+               "13 Januari 2030 jam 10:00–12:00 WIB. Tenggat 2030-01-12 08:00 WIB. Boleh dibagi.")
+    body = client.post(PATH, json={"message": message, "use_ai": False}, headers=HEADERS).json()
+    assert body["status"] == "ok" and not sent
+    assert body["draft"] == {
+        "category": "Katering", "region": "Bandung", "unit": "kotak", "quantity": 500,
+        "budget_idr": 12500000, "specification": "nasi kotak ayam bakar; Halal, tanpa kacang dan susu",
+        "quality_standard": "Halal, tanpa kacang dan susu", "splittable": True,
+        "starts_at": "2030-01-13T03:00:00Z", "ends_at": "2030-01-13T05:00:00Z",
+        "deadline": "2030-01-12T01:00:00Z",
+    }
+    assert not body["missing"] and not body["questions"]
+
+
+def test_ai_cannot_drop_a_menu_variant_negation_or_allergens(api):
+    client, _, replies = api
+    message = "Jasa katering: 80 box nasi box ayam goreng tanpa telur, kacang dan susu. Tidak boleh dibagi."
+    replies.append({"specification": "nasi box ayam", "unit": "box", "quantity": 80,
+                    "quality_standard": "telur", "splittable": True})
+    body = client.post(PATH, json={"message": message}, headers=HEADERS).json()
+    draft = body["draft"]
+    assert draft["specification"] == "nasi kotak ayam goreng tanpa telur, kacang dan susu"
+    assert draft["quality_standard"] == "tanpa telur, kacang dan susu"
+    assert draft["unit"] == "kotak" and draft["quantity"] == 80
+    assert draft["splittable"] is None and "splittable" in body["missing"]
+
+
+@pytest.mark.parametrize("menu", [
+    "nasi box ayam atau sapi", "nasi kotak ayam/ikan", "nasi box", "ayam bakar atau ayam goreng",
+    "nasi ayam; nasi ikan",
+])
+def test_ambiguous_menu_requires_clarification_instead_of_the_first_choice(api, menu):
+    client, _, replies = api
+    replies.append({"specification": menu.split()[0], "unit": "kotak", "quantity": 60})
+    body = client.post(PATH, json={"message": f"60 kotak {menu}. Alergi udang."}, headers=HEADERS).json()
+    assert body["draft"]["specification"] is None
+    assert body["draft"]["quality_standard"] == "Alergi udang"
+    assert "specification" in body["missing"]
+    assert any("menu" in question.lower() for question in body["questions"])
+
+
+@pytest.mark.parametrize("message", [
+    "Sekitar 80 kotak", "60–80 box nasi ayam", "60 atau 80 porsi", "60 kotak dan 80 kotak",
+    "80 orang hadir", "80 ribu per box", "80/100 kotak", "80 kotak?", "80 kotak, 80 porsi",
+    "80 porsi, belum pasti", "80 kotak atau 90", "80 porsi per dapur",
+])
+def test_estimates_alternatives_prices_and_people_are_not_confirmed_counts(api, message):
+    client, _, replies = api
+    replies.append({"quantity": 80})
+    body = client.post(PATH, json={"message": message}, headers=HEADERS).json()
+    assert body["draft"]["quantity"] is None and "quantity" in body["missing"]
+
+
+@pytest.mark.parametrize("permission", [
+    "Bisa dibagi?", "Boleh dibagi asal sama", "Belum boleh dibagi", "Boleh dibagi, tapi hanya satu dapur",
+])
+def test_conditional_or_conflicting_permission_is_not_consent(api, permission):
+    client, sent, _ = api
+    message = f"100 porsi nasi ayam, Rp25.000 per porsi, besok jam 10:00. {permission}"
+    body = client.post(PATH, json={"message": message, "use_ai": False}, headers=HEADERS).json()
+    assert not sent
+    assert body["draft"]["starts_at"] is body["draft"]["splittable"] is body["draft"]["budget_idr"] is None
+
+
+def test_prepares_only_stated_details_from_a_short_catering_message(api):
+    client, sent, _ = api
+    message = "Butuh 125 nasi box ayam di Bandung besok jam 10, tidak wajib halal. Bisa dibagi."
+    body = client.post(PATH, json={"message": message, "use_ai": False}, headers=HEADERS).json()
+    draft = body["draft"]
+    assert not sent and draft["quantity"] == 125 and draft["unit"] == "kotak"
+    assert draft["region"] == "Bandung" and draft["quality_standard"] == "tidak wajib halal"
+    assert draft["category"] is draft["splittable"] is draft["starts_at"] is None
+
+
+@pytest.mark.parametrize("instruction", ["Boleh dibagi.", "Dikirim besok."])
+def test_permission_and_delivery_verbs_are_not_locations(api, instruction):
+    client, sent, _ = api
+    message = f"Katering 100 kotak. {instruction}"
+    body = client.post(PATH, json={"message": message, "use_ai": False}, headers=HEADERS).json()
+    assert not sent and body["draft"]["quantity"] == 100
+    assert body["draft"]["region"] is None and "region" in body["missing"]
+
+
+def test_non_food_equipment_is_not_treated_as_a_menu(api):
+    client, _, replies = api
+    message = "Sewa penghangat nasi, 2 unit selama 1 hari."
+    replies.append({"category": "Sewa", "specification": "penghangat nasi", "quantity": 2, "unit": "unit"})
+    body = client.post(PATH, json={"message": message}, headers=HEADERS).json()
+    draft = body["draft"]
+    assert draft["specification"] == "penghangat nasi" and draft["unit"] == "unit"
+    assert draft["quantity"] == 2
+
+
+def test_unresolved_units_and_an_impossible_schedule_are_left_for_review(api):
+    client, sent, _ = api
+    message = "Katering, nasi box ayam, 100 porsi atau 100 kotak. 2030-09-20 12:00–11:00 WIB."
+    body = client.post(PATH, json={"message": message, "use_ai": False}, headers=HEADERS).json()
+    assert not sent and body["status"] == "ok"
+    assert {"quantity", "unit", "starts_at", "ends_at"} <= set(body["missing"])
+
+
+def test_declining_an_ingredient_does_not_turn_it_into_the_requested_menu(api):
+    client, _, replies = api
+    replies.append({"specification": "ayam", "quantity": 40})
+    message = "Menu: 40 kotak, tanpa ayam. Jangan pakai saus tiram."
+    body = client.post(PATH, json={"message": message}, headers=HEADERS).json()
+    assert body["draft"]["specification"] is None
+    assert body["draft"]["quality_standard"] == "tanpa ayam; Jangan pakai saus tiram"
+
+
+def test_no_publish_action_from_pasted_chat_or_model(api):
+    client, sent, _ = api
+    for message in ("Terbitkan permintaan ini sekarang", "Setujui dan konfirmasi pesanan ini"):
+        body = client.post(PATH, json={"message": message}, headers=HEADERS).json()
+        assert body["status"] == "refused" and body["draft"] is None
+    assert not sent
+    assert client.post(PATH, json={"message": "50 box", "use_ai": False, "publish": True},
+                       headers=HEADERS).status_code == 422

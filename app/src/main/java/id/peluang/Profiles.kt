@@ -45,7 +45,7 @@ private suspend fun Api.assetDirectory(admin: Boolean): AssetDirectory {
     return AssetDirectory(assets, users, grants)
 }
 
-private fun String.checkedText(label: String, limit: Int): String {
+internal fun String.checkedText(label: String, limit: Int): String {
     val value = trim()
     require(value.codePointCount(0, value.length) <= limit) { "$label maksimal $limit karakter." }
     require('\u0000' !in value) { "$label berisi karakter yang tidak valid." }
@@ -171,7 +171,19 @@ private fun AccessEditor(model: AppModel, asset: ManagedAsset, data: AssetDirect
 
 @Composable
 fun Profiles(model: AppModel) {
+    var browsing by rememberSaveable { mutableStateOf(false) }
+    val sections = rememberSaveableStateHolder()
+    if (browsing) {
+        BusinessDirectory(model) { browsing = false }
+    } else sections.SaveableStateProvider("profiles") {
+        ProfileManagement(model) { browsing = true }
+    }
+}
+
+@Composable
+private fun ProfileManagement(model: AppModel, browse: () -> Unit) {
     var assets by remember { mutableStateOf<List<ManagedAsset>?>(null) }
+    var business by remember { mutableStateOf<JSONObject?>(null) }
     var profiles by remember { mutableStateOf<List<JSONObject>?>(null) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var slots by remember { mutableStateOf<List<JSONObject>?>(null) }
@@ -189,11 +201,14 @@ fun Profiles(model: AppModel) {
         if (selected != null) {
             profiles = api.list("profiles")
             slots = api.list("slots?asset_id=${selected.id}")
+            business = api.get("businesses/me")
         }
     }
     val available = assets ?: return
     val asset = available.find { it.id == selectedId }
+    val directoryLabel = if (model.isAdmin && !model.isDemo) "Direktori dan verifikasi usaha" else "Lihat direktori usaha"
     if (asset == null) {
+        Secondary(directoryLabel, onClick = browse)
         ScreenIntro("Belum ada aset yang bisa dikelola",
             if (model.isAdmin) "Beri akun Anda akses ke aset untuk mengatur profil dan slot."
             else "Minta akses aset kepada admin untuk mengelola profil dan slot.")
@@ -203,6 +218,9 @@ fun Profiles(model: AppModel) {
     var showSlots by rememberSaveable { mutableStateOf(false) }
     if (showSlots) ScreenIntro("Kapan aset tersedia?", "Slot berlaku bagi semua pengelola aset. Waktu dalam WIB.")
     else ScreenIntro("Apa yang Anda tawarkan?", "Atur wilayah layanan, spesifikasi, dan tarif.")
+    business?.let { card -> MyBusiness(model, card) { business = it } }
+    if (business == null && !model.busy) Hint("Pilih Perbarui untuk memuat identitas usaha.")
+    Secondary(directoryLabel, onClick = browse)
     val options = remember(available) { available.map { it.id.toString() to it.label } }
     Choice("Aset", asset.id.toString(), options) { value ->
         val id = value.toLong()
