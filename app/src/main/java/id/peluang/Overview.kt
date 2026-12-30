@@ -17,7 +17,7 @@ private val actions = mapOf(
 )
 
 @Composable
-internal fun Overview(model: AppModel) {
+internal fun Overview(model: AppModel, workspace: @Composable () -> Unit) {
     var data by remember(model.revision) { mutableStateOf<JSONObject?>(null) }
     var expanded by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf(false) }
@@ -26,6 +26,7 @@ internal fun Overview(model: AppModel) {
     if (summary == null) {
         if (model.busy) Hint("Memeriksa pesanan…")
         else Secondary("Muat ulang ringkasan") { model.refresh() }
+        workspace()
         return
     }
     val alerts = summary.rows("alerts")
@@ -50,12 +51,11 @@ internal fun Overview(model: AppModel) {
             }
         }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ report = !report }, modifier = Modifier.weight(1f)) {
-            Text("Laporan pemenuhan", modifier = Modifier.weight(1f))
-            Glyph(if (report) Mark.Down else Mark.Forward, size = 18.dp)
-        }
-        TextButton(model::refresh, enabled = !model.busy) { Text("Perbarui") }
+    workspace()
+    TextButton({ report = !report }, modifier = Modifier.fillMaxWidth(), shape = controlShape,
+        contentPadding = PaddingValues(vertical = 12.dp)) {
+        Text("Laporan pemenuhan", modifier = Modifier.weight(1f))
+        Glyph(if (report) Mark.Down else Mark.Right, size = 18.dp)
     }
     if (!report) return
     val records = summary.rows("impact")

@@ -1,17 +1,30 @@
 package id.peluang
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 private fun JSONObject.statusLabel() = when (val status = text("status")) {
@@ -28,6 +41,85 @@ private fun JSONObject.statusLabel() = when (val status = text("status")) {
     "open" -> "Terbuka"
     "resolved" -> "Ditutup"
     else -> status
+}
+
+private class OrderProgress(order: JSONObject, tasks: List<JSONObject>) {
+    val label: String
+    val original: Long
+    val released: Long
+    val received: Long
+    val attention: String
+
+    init {
+        val owner = order.getBoolean("is_owner")
+        val rental = order.text("unit").equals("hari", ignoreCase = true)
+        val needsAction = if (owner) "submitted" else "revision"
+        var ordered = 0L
+        var delivered = 0L
+        var dropped = 0L
+        var accepted = 0
+        var incidents = 0
+        var late = 0
+        var soon = 0
+        var unreported = 0
+        var waiting = 0
+        var pending = 0
+        for (task in tasks) {
+            ordered += task.getLong("original_quantity")
+            dropped += task.getLong("released")
+            val status = task.text("status")
+            if (status == "accepted") {
+                delivered += task.getLong("quantity")
+                accepted++
+            }
+            if (task.getBoolean("has_open_incident")) incidents++
+            else if (status == needsAction) waiting++
+            if (rental && task.isNull("returned_at")) pending++
+            // Use the server's risk assessment, not the device clock.
+            when (task.text("warning")) {
+                "overdue", "overdue_unreported", "submitted_late" -> late++
+                "due_soon" -> soon++
+                "unreported" -> unreported++
+            }
+        }
+        original = ordered
+        received = delivered
+        released = dropped
+        label = "$accepted dari ${tasks.size} tugas diterima"
+        attention = buildList {
+            if (incidents > 0) add("$incidents insiden terbuka")
+            if (late > 0) add("$late tugas terlambat")
+            if (soon > 0) add("$soon tugas jatuh tempo dalam 30 menit")
+            if (unreported > 0) add("$unreported tugas belum dilaporkan")
+            if (waiting > 0) add(if (owner) "$waiting hasil perlu diperiksa" else "$waiting tugas perlu direvisi")
+            if (pending > 0) add("$pending aset belum tercatat kembali")
+        }.joinToString(" · ")
+    }
+}
+
+private data class PlanningEntry(val record: JSONObject, val summary: String, val attention: String)
+
+private fun planningEntry(record: JSONObject, proposals: Boolean): PlanningEntry {
+    val unit = record.text("unit")
+    if (!proposals) {
+        val progress = OrderProgress(record, record.rows("tasks"))
+        return PlanningEntry(record, "${progress.received} dari ${progress.original} $unit diterima · ${progress.label}", progress.attention)
+    }
+    val owner = record.getBoolean("is_owner")
+    val needed = record.getLong("quantity")
+    val summary = if (owner) "$needed $unit · ${rupiah(record.getLong("total_idr"))}" else {
+        val share = record.rows("allocations").sumOf { it.getLong("quantity") }
+        "Bagian Anda: $share dari $needed $unit"
+    }
+    val attention = when {
+        record.text("status") != "active" -> ""
+        record.getBoolean("can_confirm") -> "Siap dikonfirmasi"
+        record.getLong("shortage") > 0 -> "Kurang ${record.getLong("shortage")} $unit"
+        owner && record.getLong("over_budget_idr") > 0 -> "Melebihi anggaran ${rupiah(record.getLong("over_budget_idr"))}"
+        record.rows("decisions").none { !owner || it.getLong("user_id") == record.getLong("owner_id") } -> "Menunggu keputusan Anda"
+        else -> ""
+    }
+    return PlanningEntry(record, summary, attention)
 }
 
 @Composable
@@ -48,60 +140,64 @@ private fun PlanningList(model: AppModel, proposals: Boolean, open: (Long) -> Un
         }
         return
     }
-    if (proposals) ScreenIntro("Usulan pembagian", "Periksa jumlah, biaya, dan persetujuan tiap pihak.")
-    else ScreenIntro("Pesanan Anda", "Pilih pesanan untuk melihat tugas dan hasilnya.")
-    for (item in rows) key(item.getLong("id")) {
-        val id = item.getLong("id")
-        val owner = item.getBoolean("is_owner")
-        val role = if (owner) "Pemesan" else "Penyedia"
-        val subject = "${item.text("category")} · ${item.text("region")}"
-        val context = "$role · Permintaan #${item.getLong("request_id")} · Versi ${item.getLong("version")}"
-        if (proposals) {
-            val total = if (owner) " · ${rupiah(item.getLong("total_idr"))}" else ""
-            val summary = "$subject\n${item.getLong("quantity")} ${item.text("unit")}$total\n$context"
-            val expiry = "Batas konfirmasi ${wib(item.text("expires_at"))} WIB"
-            if (item.getBoolean("can_confirm")) {
-                AccentPanel("Siap dikonfirmasi") {
-                    Hint(expiry)
-                    MenuTile(Mark.Split, "Lihat usulan #$id", summary) { open(id) }
-                }
-            } else {
-                MenuTile(Mark.Split, "Lihat usulan #$id", "$summary\n${item.statusLabel()} · $expiry") { open(id) }
+    val entries = remember(rows, proposals) {
+        val queue = rows.mapTo(ArrayList<PlanningEntry>(rows.size)) { planningEntry(it, proposals) }
+        queue.sortBy {
+            when {
+                it.attention.isNotEmpty() -> 0
+                it.record.text("status") == "active" -> 1
+                else -> 2
             }
-        } else {
-            val tasks = item.rows("tasks")
-            val incidents = tasks.count { it.getBoolean("has_open_incident") }
-            val pending = if (item.text("unit").equals("hari", ignoreCase = true)) tasks.count { it.isNull("returned_at") } else 0
-            val summary = "$subject · ${item.statusLabel()}\n${tasks.acceptedLabel()}\nJadwal selesai ${wib(item.text("ends_at"))} WIB\n$context"
-            if (incidents > 0 || pending > 0) {
-                AccentPanel("Perlu ditinjau") {
-                    if (incidents > 0) Hint("$incidents insiden terbuka. Tinjau penyelesaiannya.")
-                    if (pending > 0) Hint("$pending aset belum tercatat kembali.")
-                    MenuTile(Mark.Bag, "Lihat pesanan #$id", summary) { open(id) }
+        }
+        queue
+    }
+    val flagged = entries.count { it.attention.isNotEmpty() }
+    ScreenIntro(if (proposals) "Usulan pembagian" else "Pesanan Anda",
+        if (flagged > 0) "$flagged dari ${rows.size} $name perlu ditinjau" else "${rows.size} $name")
+    Column(Modifier.fillMaxWidth()) {
+        for ((item, summary, attention) in entries) key(item.getLong("id")) {
+            val id = item.getLong("id")
+            val role = if (item.getBoolean("is_owner")) "Pemesan" else "Penyedia"
+            val deadline = if (proposals) "Batas konfirmasi ${wib(item.text("expires_at"))} WIB"
+                else "Selesai ${wib(item.text("ends_at"))} WIB"
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !LocalBusy.current, role = Role.Button) { open(id) }
+                .padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Text("${item.text("category")} · ${item.text("region")}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge)
+                    Glyph(Mark.Right, MaterialTheme.colorScheme.onSurfaceVariant, 18.dp)
                 }
-            } else MenuTile(Mark.Bag, "Lihat pesanan #$id", summary) { open(id) }
+                Text(summary, style = MaterialTheme.typography.titleSmall)
+                if (attention.isNotEmpty()) Text(attention, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Glyph(Mark.Calendar, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp)
+                    Hint(deadline)
+                }
+                Hint("$role · ${item.statusLabel()} · Permintaan #${item.getLong("request_id")} · Versi ${item.getLong("version")}")
+                Text("Lihat $name #$id", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary)
+            }
         }
     }
 }
 
-private fun List<JSONObject>.acceptedLabel(): String {
-    val accepted = count { it.text("status") == "accepted" }
-    return "$accepted dari $size tugas diterima"
-}
-
 @Composable
 private fun WorkTerms(record: JSONObject) {
-    val role = if (record.getBoolean("is_owner")) "pemesan" else "penyedia"
-    Hint("Anda sebagai $role · Permintaan #${record.getLong("request_id")}")
-    Fact("Mulai", "${wib(record.text("starts_at"))} WIB")
-    Fact("Selesai", "${wib(record.text("ends_at"))} WIB")
-    QualityTerms(record)
-    var expanded by remember { mutableStateOf(false) }
-    Secondary(if (expanded) "Ringkas permintaan" else "Rincian permintaan") { expanded = !expanded }
-    if (expanded) {
+    Block("Permintaan #${record.getLong("request_id")}") {
         Fact("Pemesan", "#${record.getLong("owner_id")}")
-        if (!record.isNull("created_at")) Fact("Dibuat", "${wib(record.text("created_at"))} WIB")
-        if (record.text("specification").isNotBlank()) Text(record.text("specification"))
+        if (!record.isNull("proposal_id")) Fact("Usulan", "#${record.getLong("proposal_id")} · Versi ${record.getLong("version")}")
+        if (!record.isNull("created_at")) {
+            val label = if (record.isNull("proposal_id")) "Usulan dibuat" else "Pesanan dibuat"
+            Fact(label, "${wib(record.text("created_at"))} WIB")
+        }
+        if (!record.isNull("recovery_incident_id")) Fact("Pengganti untuk", "Insiden #${record.getLong("recovery_incident_id")}")
+        if (record.text("specification").isNotBlank()) {
+            Heading("Spesifikasi")
+            SelectionContainer { Text(record.text("specification")) }
+        }
+        QualityTerms(record)
     }
 }
 
@@ -114,9 +210,9 @@ private fun ConfirmAction(label: String, explanation: String, primary: Boolean =
         onDismissRequest = { asking = false },
         title = { Text("$label?") },
         text = { Text(explanation) },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text("Batal") } },
+        dismissButton = { TextButton(onClick = { asking = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Batal") } },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !LocalBusy.current, onClick = {
                 asking = false
                 perform()
             }) { Text(label) }
@@ -144,6 +240,8 @@ private fun ShortageDraft(model: AppModel, record: JSONObject, shortage: Long) {
 fun Proposals(model: AppModel) {
     var selected by remember { mutableStateOf(model.targetId) }
     val id = selected
+    val scroll = LocalPageScroll.current
+    LaunchedEffect(id) { scroll.scrollTo(0) }
     if (id == null) {
         PlanningList(model, proposals = true) { selected = it }
         return
@@ -166,24 +264,23 @@ private fun ProposalDetail(model: AppModel, plan: JSONObject, newVersion: (Long)
     val shortage = plan.getLong("shortage")
     val allocations = plan.rows("allocations")
     val needed = plan.getLong("quantity")
-    ScreenIntro("${plan.text("category")} · ${plan.text("region")}", "Usulan #$id · Versi ${plan.getLong("version")} · ${plan.statusLabel()}")
-    AccentPanel("Pembagian $needed $unit") {
-        if (owner) {
-            val allocated = needed - shortage
-            Fact("Dialokasikan", "$allocated dari $needed $unit")
-            StepTrack(allocated.toFloat() / needed)
-        } else {
-            Fact("Bagian Anda", "${allocations.sumOf { it.getLong("quantity") }} $unit")
-            Hint("Anda hanya melihat alokasi dan keputusan Anda sendiri.")
-        }
-        Hint(if (plan.getBoolean("splittable")) "Bisa dibagi ke beberapa slot." else "Seluruh kebutuhan harus dari satu slot.")
-        if (shortage > 0) Notice("Masih kurang $shortage $unit. Usulan ini tidak dapat dikonfirmasi.")
-        if (owner) {
-            val total = plan.getLong("total_idr")
-            val budget = plan.getLong("budget_idr")
-            val savings = plan.getLong("savings_idr")
-            val excess = plan.getLong("over_budget_idr")
-            HorizontalDivider()
+    val role = if (owner) "Pemesan" else "Penyedia"
+    ScreenIntro("${plan.text("category")} · ${plan.text("region")}",
+        "Usulan #$id · Versi ${plan.getLong("version")} · $role · ${plan.statusLabel()}")
+    Fact("Batas konfirmasi", "${wib(plan.text("expires_at"))} WIB")
+    val allocated = if (owner) needed - shortage else allocations.sumOf { it.getLong("quantity") }
+    val title = if (owner) "Terbagi" else "Bagian Anda"
+    Heading("$title: $allocated dari $needed $unit")
+    StepTrack(allocated.toFloat() / needed)
+    if (!owner) Hint("Hanya bagian dan keputusan Anda yang ditampilkan.")
+    Hint(if (plan.getBoolean("splittable")) "Bisa dibagi ke beberapa slot." else "Seluruh kebutuhan harus dari satu slot.")
+    if (shortage > 0) Notice("Masih kurang $shortage $unit. Usulan ini tidak dapat dikonfirmasi.")
+    if (owner) {
+        val total = plan.getLong("total_idr")
+        val budget = plan.getLong("budget_idr")
+        val savings = plan.getLong("savings_idr")
+        val excess = plan.getLong("over_budget_idr")
+        Block("Rincian biaya") {
             Fact("Anggaran", rupiah(budget))
             if (savings > 0) {
                 Fact("Sebelum penawaran", rupiah(total + savings))
@@ -196,17 +293,19 @@ private fun ProposalDetail(model: AppModel, plan: JSONObject, newVersion: (Long)
     }
     if (plan.isNull("recovery_incident_id")) ShortageDraft(model, plan, shortage)
     val budgetReady = if (owner && active && !plan.isNull("recovery_incident_id")) RecoveryBudget(model, plan) else true
-    Block("Jadwal dan permintaan") {
-        Fact("Batas konfirmasi", "${wib(plan.text("expires_at"))} WIB")
+    Block("Jadwal") {
         Fact("Tenggat permintaan", "${wib(plan.text("deadline"))} WIB")
-        WorkTerms(plan)
+        Fact("Mulai", "${wib(plan.text("starts_at"))} WIB")
+        Fact("Selesai", "${wib(plan.text("ends_at"))} WIB")
     }
+    WorkTerms(plan)
     if (allocations.isEmpty()) {
         EmptyMessage("Belum ada slot yang dialokasikan.", "Periksa minat penyedia dan hitung kembali pembagian di Kebutuhan.")
     } else {
-        Heading(if (owner) "Rincian per slot" else "Slot Anda")
-        for (part in allocations) key(part.getLong("slot_id")) {
-            Block("Slot #${part.getLong("slot_id")} · Penyedia #${part.getLong("provider_id")}") {
+        Block(if (owner) "Rincian per slot" else "Slot Anda") {
+            for ((index, part) in allocations.withIndex()) key(part.getLong("slot_id")) {
+                if (index > 0) HorizontalDivider()
+                Heading("Slot #${part.getLong("slot_id")} · Penyedia #${part.getLong("provider_id")}")
                 val rate = part.getLong("rate_idr")
                 val quantity = part.getLong("quantity")
                 Fact("$quantity $unit × ${rupiah(rate)}", rupiah(quantity * rate))
@@ -318,6 +417,8 @@ fun Orders(model: AppModel) {
     var selectedTask by remember { mutableStateOf<Long?>(null) }
     val id = selected
     val taskId = selectedTask
+    val scroll = LocalPageScroll.current
+    LaunchedEffect(id, taskId) { scroll.scrollTo(0) }
     if (id == null) {
         PlanningList(model, proposals = false) { selected = it }
         return
@@ -332,25 +433,34 @@ fun Orders(model: AppModel) {
             if (taskId != null) incidents = api.list("tasks/$taskId/incidents")
         }
         detail?.let { order ->
-            val tasks = order.rows("tasks")
+            val tasks = remember(order) { order.rows("tasks") }
             if (taskId == null) {
-                ScreenIntro("${order.text("category")} · ${order.text("region")}", "Pesanan #$id · ${order.statusLabel()}")
-                AccentPanel("Perkembangan tugas") {
-                    Heading(tasks.acceptedLabel())
-                    Hint("Usulan #${order.getLong("proposal_id")} · Versi ${order.getLong("version")}")
-                    WorkTerms(order)
-                }
-                Pickup(order, tasks)
-                if (order.isCateringOrder()) {
-                    if (order.getBoolean("is_owner")) RecoveryOptions(model, tasks) { selectedTask = it }
-                } else ShortageDraft(model, order, tasks.sumOf { it.getLong("released") })
-                Heading(if (order.getBoolean("is_owner")) "Tugas penyedia (${tasks.size})" else "Tugas Anda (${tasks.size})")
+                val owner = order.getBoolean("is_owner")
+                val role = if (owner) "Pemesan" else "Penyedia"
+                val unit = order.text("unit")
+                val progress = remember(order) { OrderProgress(order, tasks) }
+                ScreenIntro("${order.text("category")} · ${order.text("region")}", "Pesanan #$id · $role · ${order.statusLabel()}")
+                if (progress.attention.isNotEmpty()) Notice(progress.attention)
+                Heading("${progress.received} dari ${progress.original} $unit diterima")
+                StepTrack(progress.received.toFloat() / progress.original)
+                Hint(if (owner) progress.label else "${progress.label} · Hanya bagian Anda")
+                if (progress.released > 0) Fact("Dilepas dari pesanan ini", "${progress.released} $unit")
+                Fact("Mulai", "${wib(order.text("starts_at"))} WIB")
+                Fact("Selesai", "${wib(order.text("ends_at"))} WIB")
+                if (!owner) WorkTerms(order)
                 for (task in tasks) key(task.getLong("id")) {
                     OrderTask(model, order, task, { detail = it }) { selectedTask = task.getLong("id") }
                 }
+                if (order.isCateringOrder()) {
+                    if (owner) RecoveryOptions(model, tasks) { selectedTask = it }
+                } else ShortageDraft(model, order, progress.released)
+                Pickup(order, tasks)
+                if (owner) WorkTerms(order)
             } else {
                 val task = tasks.first { it.getLong("id") == taskId }
-                ScreenIntro("Insiden tugas #$taskId", "${order.text("category")} · Slot #${task.getLong("slot_id")} · ${task.statusLabel()}")
+                ScreenIntro("Insiden tugas #$taskId", "Pesanan #$id · ${order.text("category")} · ${task.statusLabel()}")
+                Fact("Slot #${task.getLong("slot_id")}", "Penyedia #${task.getLong("provider_id")}")
+                Fact("Bagian tersisa", "${task.getLong("original_quantity") - task.getLong("released")} ${order.text("unit")}")
                 incidents?.let { rows ->
                     TaskIncidents(model, order, task, rows) { replacement ->
                         selected = replacement
@@ -383,14 +493,17 @@ private fun OrderTask(
             updateOrder(api.post("tasks/$id/transition", body))
         }
     }
-    Block("Tugas #$id · Slot #${task.getLong("slot_id")}") {
+    Block("Tugas #$id · $quantity $unit") {
         StatusTag(task.statusLabel())
-        Fact("Penyedia #${task.getLong("provider_id")}", "$quantity $unit")
+        Fact("Slot #${task.getLong("slot_id")}", "Penyedia #${task.getLong("provider_id")}")
         if (released > 0) Hint("Dari $original $unit semula, $released $unit sudah dilepas.")
+        if (open) {
+            Hint("Tugas tertunda sampai insiden ditutup.")
+            Action("Tinjau insiden", onClick = viewIncidents)
+        }
         if (!rental) ProductionProgress(model, order, task, updateOrder)
         InspectionHistory(task, unit)
-        when {
-            open -> Notice("Tugas tertunda sampai insiden ditutup.")
+        if (!open) when {
             !owner && (status == "assigned" || status == "revision") -> {
                 Action("Serahkan hasil") { transition("submit", "Hasil diserahkan untuk diperiksa.") }
             }
@@ -438,8 +551,7 @@ private fun OrderTask(
                 }
             }
         }
-        when {
-            open -> Action("Tinjau insiden", onClick = viewIncidents)
+        if (!open) when {
             status == "accepted" || status == "cancelled" || !task.isNull("returned_at") ->
                 Secondary("Riwayat insiden", onClick = viewIncidents)
             else -> Secondary("Lihat atau laporkan insiden", onClick = viewIncidents)
@@ -489,6 +601,9 @@ private fun TaskIncidents(
             Heading(if (incident.text("status") == "open") "Usulan penyelesaian" else "Penyelesaian")
             Text(incident.text("resolution"))
             Fact("Hasil selesai", "$completed $unit")
+            if (incident.text("status") == "open") Fact("Akan dilepas", "${quantity - completed} $unit")
+            else if (incident.optLong("released_quantity") > 0L) Fact("Dilepas", "${incident.getLong("released_quantity")} $unit")
+            Heading("Persetujuan kedua pihak")
             Fact(if (owner) "Pemesan (Anda)" else "Pemesan", if (requesterApproved) "Setuju" else "Belum setuju")
             Fact(if (owner) "Penyedia" else "Penyedia (Anda)", if (providerApproved) "Setuju" else "Belum setuju")
             val waive = incident.optBoolean("waive_cost")
@@ -512,7 +627,6 @@ private fun TaskIncidents(
                 } else Hint("Pemesan dapat menutup insiden setelah kedua pihak setuju.")
             } else if (catering && incident.optLong("released_quantity") > 0L) {
                 val released = incident.getLong("released_quantity")
-                Fact("Dilepas", "$released $unit")
                 Fact(if (waive) "Biaya dibebaskan" else "Biaya tetap dihitung", rupiah(rate * released))
                 if (owner) RecoveryReview(model, incidentId = id, openOrder = openOrder)
             }

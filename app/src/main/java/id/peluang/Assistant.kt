@@ -1,12 +1,10 @@
 package id.peluang
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -17,49 +15,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-private val assistantModes = listOf("chat" to "Tanya asisten", "analysis" to "Cek kebutuhan")
+private val assistantModes = listOf(Mark.Chat to "Tanya asisten", Mark.Request to "Cek kebutuhan")
 private val starters = listOf(
-    Mark.Split to "Bagaimana membagi pesanan kalau satu dapur tidak sanggup?",
-    Mark.Bag to "Bagaimana menentukan anggaran per kotak?",
-    Mark.Shop to "Mengapa usaha saya belum mendapat peluang?"
+    Mark.Split to "Bagaimana membagi pesanan ke beberapa dapur?",
+    Mark.Bag to "Berapa anggaran per kotak?",
+    Mark.Shop to "Kenapa usaha saya belum mendapat peluang?"
 )
 private val announcement = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 fun Assistant(model: AppModel) {
-    var mode by remember(model.username) { mutableStateOf("chat") }
+    var mode by remember(model.username) { mutableStateOf(0) }
     val chat = remember(model.username) { Conversation() }
-    val focus = LocalFocusManager.current
-    Surface(Modifier.fillMaxWidth(), shape = CircleShape) {
-        Row(Modifier.selectableGroup().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            for ((id, label) in assistantModes) {
-                val active = id == mode
-                Surface(Modifier.weight(1f), shape = CircleShape,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface) {
-                    Box(Modifier.selectable(active, enabled = !model.busy, role = Role.Tab) {
-                        focus.clearFocus()
-                        mode = id
-                    }.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center) {
-                        Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
-        }
-    }
-    if (mode == "chat") {
-        AskAssistant(model, chat)
-    } else {
-        RequestAnalysis(model)
-    }
+    ModeTabs(assistantModes, mode) { mode = it }
+    if (mode == 0) AskAssistant(model, chat) else RequestAnalysis(model)
 }
 
 private data class Exchange(val question: String, val answer: String)
@@ -98,27 +72,46 @@ private class Conversation {
 
 @Composable
 private fun AskAssistant(model: AppModel, chat: Conversation) {
-    if (chat.history.isEmpty()) {
-        ScreenIntro("Apa yang ingin kamu tanyakan?", "Bahas anggaran, pembagian pesanan, atau peluang usaha. Obrolan tidak mengubah pesanan.")
+    val scroll = LocalPageScroll.current
+    LaunchedEffect(chat.history.size) { scroll.scrollTo(0) }
+    val latest = chat.history.lastOrNull()
+    if (latest == null) {
+        ScreenIntro("Mau tanya apa?", "Bahas anggaran, pembagian pesanan, atau peluang usaha tanpa mengubah pesanan.")
     } else {
+        ChatTurn(latest, latest = true)
         Heading("Lanjutkan obrolan")
     }
     MessageComposer(model, chat)
-    if (chat.history.isEmpty() && chat.draft.isEmpty()) {
-        Heading("Mulai dari sini")
-        for ((mark, starter) in starters) {
-            MenuTile(mark, starter, "") { if (!model.busy) chat.draft = starter }
+    if (latest == null && chat.draft.isEmpty()) {
+        Block("Contoh pertanyaan") {
+            for ((mark, starter) in starters) {
+                MenuTile(mark, starter, "") { if (!model.busy) chat.draft = starter }
+            }
         }
     }
-    if (chat.history.isNotEmpty()) {
-        Heading("Jawaban terbaru")
-        for (index in chat.history.lastIndex downTo 0) {
-            key(index) { ChatTurn(chat.history[index], latest = index == chat.history.lastIndex) }
+    if (latest != null || chat.retry) {
+        var confirming by remember { mutableStateOf(false) }
+        TextButton(onClick = { confirming = true }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) {
+            Text("Percakapan baru")
         }
+        if (confirming) AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("Mulai percakapan baru?") },
+            text = { Text("Riwayat obrolan dan pesan yang belum dikirim akan dihapus.") },
+            confirmButton = {
+                TextButton(enabled = !model.busy, onClick = {
+                    confirming = false
+                    chat.clear()
+                }) { Text("Hapus dan mulai lagi") }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Batal") } },
+        )
     }
-    if (chat.history.isNotEmpty() || chat.retry) {
-        TextButton(onClick = { chat.clear() }, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) {
-            Text("Percakapan baru (hapus riwayat)", textDecoration = TextDecoration.Underline)
+    if (chat.history.size > 1) {
+        Block("Obrolan sebelumnya") {
+            for (index in chat.history.lastIndex - 1 downTo 0) {
+                key(index) { ChatTurn(chat.history[index], latest = false) }
+            }
         }
     }
 }
@@ -130,7 +123,7 @@ private fun MessageComposer(model: AppModel, chat: Conversation) {
     val problem = when {
         question.codePointCount(0, question.length) > 1000 -> "Pesan maksimal 1.000 karakter."
         question.any { it.code in 0..8 || it.code in 11..31 || it.code == 127 } ->
-            "Hapus karakter kontrol dari pesan Anda."
+            "Hapus karakter kontrol dari pesanmu."
         else -> null
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -142,8 +135,8 @@ private fun MessageComposer(model: AppModel, chat: Conversation) {
             }
         }
         if (problem != null) Text(problem, announcement, color = MaterialTheme.colorScheme.error)
-        if (chat.unavailable.isNotEmpty()) Text(chat.unavailable, modifier = announcement)
-        Hint("AI memproses pesan Anda. Jangan kirim kontak, tautan, atau data pribadi.")
+        if (chat.unavailable.isNotEmpty()) Box(announcement) { Notice(chat.unavailable) }
+        Hint("AI membaca pesanmu. Jangan kirim kontak, tautan, atau data pribadi.")
         val label = when {
             !chat.retry -> "Kirim"
             model.busy -> "Menunggu jawaban…"
@@ -159,19 +152,16 @@ private fun MessageComposer(model: AppModel, chat: Conversation) {
 @Composable
 private fun ChatTurn(turn: Exchange, latest: Boolean) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
-        Surface(Modifier.align(Alignment.End).padding(start = 32.dp),
-            shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp), color = MaterialTheme.colorScheme.primary) {
-            Text(turn.question, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+        Surface(Modifier.align(Alignment.End).padding(start = 28.dp),
+            shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+            Text(turn.question, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
         }
-        Surface(Modifier.padding(end = 16.dp), shape = RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    Glyph(Mark.Chat, size = 20.dp)
-                    Text("Asisten AI", style = MaterialTheme.typography.labelLarge)
-                }
-                Text(turn.answer, modifier = if (latest) announcement else Modifier)
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Glyph(Mark.Chat, MaterialTheme.colorScheme.secondary, 20.dp)
+            Text("Asisten AI", style = MaterialTheme.typography.labelLarge)
         }
+        Text(turn.answer, modifier = if (latest) announcement else Modifier)
     }
 }
 
@@ -190,51 +180,46 @@ private fun RequestAnalysis(model: AppModel) {
         }
     }
     val owned = requests
-    if (owned != null && owned.isEmpty()) {
-        ScreenIntro("Belum ada yang bisa diperiksa", "Simpan draf agar asisten bisa memeriksa jadwal, kapasitas, dan biaya.")
-        Action("Buka kebutuhan") { model.open(Page.Requests) }
-    } else {
-        ScreenIntro("Kebutuhan mana yang ingin kamu cek?", "Cek jadwal, kapasitas, dan biaya tanpa mengubah pesanan.")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { Heading("Daftar kebutuhan") }
+        TextButton(model::refresh, enabled = !model.busy) { Text("Perbarui") }
     }
-    TextButton(model::refresh, modifier = Modifier.fillMaxWidth(), enabled = !model.busy) {
-        Text("Perbarui daftar kebutuhan", textDecoration = TextDecoration.Underline)
+    if (owned.isNullOrEmpty()) {
+        if (owned != null) {
+            EmptyMessage("Belum ada kebutuhan", "Simpan draf dulu agar asisten bisa mengecek jadwal, kapasitas, dan biaya.")
+            Action("Buka kebutuhan") { model.open(Page.Requests) }
+        } else if (model.busy) Hint("Memuat kebutuhan…")
+        return
     }
-    if (owned.isNullOrEmpty()) return
     val request = owned.find { it.getLong("id") == selected }
         ?: owned.find { it.text("status") == "published" } ?: owned.first()
     val options = remember(owned) {
         owned.map {
             val id = it.getLong("id")
             val category = it.text("category").ifBlank { "Tanpa nama" }
-            id.toString() to "#$id · $category"
+            id.toString() to "$category · #$id · ${it.requestStatus()}"
         }
     }
     val id = request.getLong("id")
     Choice("Kebutuhan Anda", id.toString(), options) { selected = it.toLong() }
+    Hint("Cek jadwal, kapasitas, dan biaya tanpa mengubah pesanan.")
     val offer = offers[id]
-    val unit = request.text("unit")
-    val status = when (request.text("status")) {
-        "published" -> "Terbit"
-        "confirmed" -> "Dikonfirmasi"
-        else -> "Draf"
-    }
-    Block("Rincian permintaan #$id") {
-        StatusTag(status)
-        if (request.text("region").isNotBlank()) Fact("Wilayah", request.text("region"))
-        if (!request.isNull("quantity")) Fact("Jumlah", "${request.getLong("quantity")} $unit")
-        if (!request.isNull("budget_idr")) Fact("Anggaran", rupiah(request.getLong("budget_idr")))
-        if (!request.isNull("deadline")) Fact("Tenggat", "${wib(request.text("deadline"))} WIB")
-    }
     if (offer != null) {
         val total = offer.getLong("total_idr")
         val saved = offer.getLong("savings_idr")
-        AccentPanel("Hemat ${rupiah(saved)}") {
-            Heading("Tawaran harga versi ${offer.getLong("version")}")
+        Block("Tawaran harga versi ${offer.getLong("version")}") {
             Fact("Total awal", rupiah(total + saved))
             Fact("Tawaran", rupiah(total))
+            Text("Hemat ${rupiah(saved)}", style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.secondary)
+            for (part in remember(offer) { offer.rows("allocations") }) {
+                SupplierLine(part, part.getLong("quantity"), request.text("unit"))
+            }
         }
     }
     AnalyzeRequest(model, request, offer)
+    Block("Rincian permintaan #$id") { RequestTerms(request) }
+    Block("Jadwal (WIB)") { RequestSchedule(request) }
 }
 
 @Composable
@@ -249,7 +234,7 @@ internal fun AnalyzeRequest(model: AppModel, request: JSONObject, offer: JSONObj
             result != null -> "Analisis ulang"
             else -> "Analisis kebutuhan"
         }
-        Action(label) {
+        val analyze = {
             model.submit(refresh = false) { api ->
                 attempted = true
                 result = null
@@ -258,18 +243,30 @@ internal fun AnalyzeRequest(model: AppModel, request: JSONObject, offer: JSONObj
                 result = api.post("agent/turn", body)
             }
         }
+        if (result == null) Action(label, onClick = analyze) else Secondary(label, onClick = analyze)
         result?.let { analysis ->
             AnalysisResult(analysis, request.text("unit"))
             if (model.page == Page.Assistant && analysis.text("status") == "ok") {
                 if (!analysis.isNull("proposal_id")) {
-                    MenuTile(Mark.Split, "Buka daftar pembagian", "Tinjau pembagian #${analysis.getLong("proposal_id")}") {
-                        model.open(Page.Proposals)
+                    val proposal = analysis.getLong("proposal_id")
+                    MenuTile(Mark.Split, "Buka pembagian", "Tinjau usulan #$proposal") {
+                        model.open(Page.Proposals, proposal)
                     }
                 } else {
-                    MenuTile(Mark.Request, "Buka kebutuhan", "Tinjau permintaan #$id") { model.open(Page.Requests) }
+                    MenuTile(Mark.Request, "Buka kebutuhan", "Tinjau permintaan #$id") { model.open(Page.Requests, id) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SupplierLine(item: JSONObject, quantity: Long, unit: String) {
+    HorizontalDivider()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Penyedia #${item.getLong("provider_id")} · Slot #${item.getLong("slot_id")}",
+            style = MaterialTheme.typography.labelLarge)
+        Fact("$quantity $unit", "${rupiah(item.getLong("rate_idr"))} per $unit")
     }
 }
 
@@ -282,41 +279,26 @@ private fun AnalysisResult(result: JSONObject, unit: String) {
         result.text("action") == "draft" -> "Tinjau draf sebelum terbit"
         result.text("action") == "confirmed" -> "Permintaan sudah dikonfirmasi"
         result.text("action") == "no_candidates" -> "Belum ada penyedia yang cocok"
-        result.text("action") == "review" -> "Periksa kapasitas dan biaya"
+        result.text("action") == "review" -> "Saran pembagian"
         else -> "Hasil analisis"
     }
-    AccentPanel("Asisten AI") {
-        Heading(title)
-        Text(result.text("explanation"), modifier = announcement)
+    Block(title) {
+        Text(result.text("explanation"), modifier = announcement, style = MaterialTheme.typography.bodyLarge)
         val questions = result.getJSONArray("questions")
         for (index in 0 until questions.length()) {
             Text("${index + 1}. ${questions.getString(index)}", style = MaterialTheme.typography.labelLarge)
         }
     }
-    val candidates = result.rows("candidates")
+    val candidates = remember(result) { result.rows("candidates") }
     if (candidates.isNotEmpty()) {
-        Heading("${candidates.size} slot yang cocok")
-        for (candidate in candidates) {
-            val slot = candidate.getLong("slot_id")
-            key(slot) {
-                Surface(Modifier.fillMaxWidth(), shape = sheetShape) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Surface(shape = controlShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Glyph(Mark.Shop) }
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Penyedia #${candidate.getLong("provider_id")} · Slot #$slot",
-                                style = MaterialTheme.typography.labelLarge)
-                            Text("Tersedia ${candidate.getLong("capacity")} $unit")
-                            Hint("${rupiah(candidate.getLong("rate_idr"))} per $unit")
-                        }
-                    }
-                }
+        Block("Kapasitas tersedia · ${candidates.size} slot") {
+            Hint("Ini batas tiap slot, bukan jumlah yang dipesan.")
+            for (candidate in candidates) {
+                SupplierLine(candidate, candidate.getLong("capacity"), unit)
             }
         }
     }
-    val steps = result.rows("steps")
+    val steps = remember(result) { result.rows("steps") }
     if (steps.isNotEmpty()) {
         Block("Aktivitas asisten") {
             for (step in steps) {

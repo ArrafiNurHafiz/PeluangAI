@@ -67,10 +67,10 @@ internal fun Fact(label: String, value: String) {
             Text(value, fontWeight = FontWeight.SemiBold)
         }
     } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(0.4f)) { Hint(label) }
-            Text(value, Modifier.weight(0.6f), textAlign = TextAlign.End,
-                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.weight(.44f)) { Hint(label) }
+            Text(value, Modifier.weight(.56f), textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -88,9 +88,9 @@ internal fun Notice(text: String) {
 
 @Composable
 internal fun StatusTag(text: String) {
-    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
-        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
+    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
+        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -108,11 +108,11 @@ internal fun EmptyMessage(title: String, detail: String) {
 
 @Composable
 fun Block(title: String, content: @Composable () -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = sheetShape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Heading(title)
-            content()
-        }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        Text(title, Modifier.semantics { heading() }.padding(bottom = 3.dp),
+            style = MaterialTheme.typography.titleLarge)
+        content()
     }
 }
 
@@ -125,9 +125,9 @@ fun Action(text: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 @Composable
 internal fun Secondary(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = controlShape,
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    FilledTonalButton(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = controlShape,
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface),
         enabled = enabled && !LocalBusy.current) { Text(text, textAlign = TextAlign.Center) }
 }
 
@@ -198,7 +198,7 @@ fun Choice(label: String, value: String, options: List<Pair<String, String>>, on
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             shape = controlShape, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
             colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             enabled = options.isNotEmpty() && !LocalBusy.current) {
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.labelMedium)
@@ -216,8 +216,8 @@ fun Choice(label: String, value: String, options: List<Pair<String, String>>, on
                 items(options) { (id, name) ->
                     val selectedOption = id == value
                     Surface(onClick = { expanded = false; onChange(id) }, shape = controlShape,
-                        enabled = !LocalBusy.current, border = BorderStroke(1.5.dp,
-                            if (selectedOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+                        enabled = !LocalBusy.current, color = if (selectedOption) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.background) {
                         Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(15.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
                             Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)

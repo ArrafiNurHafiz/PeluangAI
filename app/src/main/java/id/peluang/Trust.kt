@@ -1,15 +1,25 @@
 package id.peluang
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import java.util.Locale
 import org.json.JSONObject
@@ -29,32 +39,42 @@ private fun JSONObject.reviewLabel(): String {
 
 @Composable
 private fun BusinessFacts(card: JSONObject) {
-    Fact("Nama usaha", card.text("name").ifBlank { "Belum diisi" })
-    Fact("Identitas", card.verificationLabel())
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glyph(Mark.Shop, size = 24.dp)
+        Column(Modifier.weight(1f)) {
+            Heading(card.text("name").ifBlank { "Nama usaha belum diisi" })
+            Hint("Penyedia #${card.getLong("provider_id")}")
+        }
+    }
+    if (card.getBoolean("verified")) {
+        Text("Identitas terverifikasi", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+    } else Fact("Identitas", card.verificationLabel())
     if (!card.isNull("checked_at")) Fact("Diperiksa", "${wib(card.text("checked_at"))} WIB")
     Hint("Verifikasi identitas bukan jaminan keamanan pangan.")
-    Heading("Portofolio penyedia")
-    Text(card.text("portfolio").ifBlank { "Belum ada portofolio" })
     HorizontalDivider()
     Heading("Riwayat transaksi")
+    Fact("Penilaian pemesan", card.reviewLabel())
     val accepted = card.getLong("accepted_count")
     val cancelled = card.getLong("cancelled_count")
     if (accepted == 0L && cancelled == 0L) {
-        Hint("Usaha baru di PeluangAI. Belum ada bagian yang diterima atau dibatalkan.")
+        Hint("Belum ada bagian pesanan yang diterima atau dibatalkan.")
     } else {
         Fact("Diterima", "$accepted bagian")
         Fact("Dibatalkan", "$cancelled bagian")
         val timed = card.getLong("timed_count")
         Fact("Tepat waktu", if (timed == 0L) "Belum ada data waktu" else "${card.getLong("on_time_count")} dari $timed bagian")
-        if (timed > 0) Hint("Dihitung dari penyerahan hasil yang diterima dibandingkan waktu selesai yang disepakati.")
+        if (timed > 0) Hint("Tepat waktu berarti hasil diserahkan paling lambat pada waktu selesai yang disepakati.")
         if (accepted > timed) Hint("${accepted - timed} bagian diterima tanpa catatan waktu penyerahan.")
     }
-    Fact("Penilaian pemesan", card.reviewLabel())
+    HorizontalDivider()
+    Heading("Portofolio penyedia")
+    Text(card.text("portfolio").ifBlank { "Belum ada portofolio" })
 }
 
 @Composable
 internal fun MyBusiness(model: AppModel, card: JSONObject, saved: (JSONObject) -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(true) }
     var editing by rememberSaveable { mutableStateOf(false) }
     if (!expanded) {
         MenuTile(Mark.Shop, card.text("name").ifBlank { "Identitas dan portofolio usaha" },
@@ -63,14 +83,14 @@ internal fun MyBusiness(model: AppModel, card: JSONObject, saved: (JSONObject) -
     }
     Block("Usaha saya") {
         if (!editing) {
-            BusinessFacts(card)
             Action(if (card.isNull("name")) "Isi profil usaha" else "Ubah profil usaha") { editing = true }
+            BusinessFacts(card)
             Secondary("Ringkas profil usaha") { expanded = false }
         } else {
             var name by rememberSaveable { mutableStateOf(card.text("name")) }
             var portfolio by rememberSaveable { mutableStateOf(card.text("portfolio")) }
             val version = rememberSaveable { card.getLong("version") }
-            Hint("Nama dan portofolio dapat dibaca pengguna lain. Jangan sertakan kontak pribadi atau dokumen identitas.")
+            Hint("Nama dan portofolio bisa dilihat pengguna lain. Jangan sertakan kontak pribadi atau dokumen identitas.")
             Field("Nama usaha", name) { name = it }
             Hint("Maksimal 120 karakter dalam satu baris.")
             Field("Portofolio (opsional)", portfolio) { portfolio = it }
@@ -94,13 +114,19 @@ internal fun MyBusiness(model: AppModel, card: JSONObject, saved: (JSONObject) -
 
 @Composable
 internal fun BusinessDirectory(model: AppModel, close: () -> Unit) {
-    BackHandler(enabled = !model.busy, onBack = close)
     val admin = model.isAdmin && !model.isDemo
-    ScreenIntro("Direktori usaha", if (admin) "Tinjau identitas dan catat hasil verifikasi." else
-        "Lihat portofolio dan riwayat penyedia sebelum menyetujui pembagian.")
     var directory by remember { mutableStateOf<List<JSONObject>?>(null) }
     var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var detail by remember { mutableStateOf<JSONObject?>(null) }
+    val scroll = LocalPageScroll.current
+    LaunchedEffect(detail?.getLong("provider_id")) { scroll.scrollTo(0) }
+    fun showDirectory() {
+        selected = null
+        detail = null
+    }
+    BackHandler(enabled = !model.busy) {
+        if (detail == null) close() else showDirectory()
+    }
     Load(model) { api ->
         detail = null
         val businesses = api.list("businesses")
@@ -110,28 +136,31 @@ internal fun BusinessDirectory(model: AppModel, close: () -> Unit) {
         else selected = null
     }
     val entries = directory
-    if (entries == null) {
-        Hint(if (model.busy) "Memuat daftar usaha…" else "Pilih Perbarui untuk memuat daftar usaha.")
-    } else if (entries.isEmpty()) {
-        EmptyMessage("Belum ada profil usaha", "Penyedia dapat menerbitkan profil setelah mendapat akses aset.")
-    } else {
-        val options = remember(entries) {
-            entries.map {
-                val id = it.getLong("provider_id")
-                id.toString() to "${it.text("name")} · #$id"
+    val card = detail
+    if (card != null) {
+        val id = card.getLong("provider_id")
+        Secondary("Kembali ke direktori", onClick = ::showDirectory)
+        BusinessFacts(card)
+        if (admin && !card.getBoolean("is_self")) key(id, card.getLong("version")) {
+            AdminVerification(model, card) { updated ->
+                detail = updated
+                directory = directory?.map { if (it.getLong("provider_id") == id) updated else it }
             }
         }
-        Choice("Pilih usaha", selected?.toString().orEmpty(), options) { value ->
-            selected = value.toLong()
-            detail = null
-            model.submit(refresh = false) { api -> detail = api.get("businesses/$value") }
-        }
-        detail?.let { card ->
-            val id = card.getLong("provider_id")
-            Block("Penyedia #$id") {
-                BusinessFacts(card)
-                if (admin && !card.getBoolean("is_self")) key(id, card.getLong("version")) {
-                    AdminVerification(model, card) { detail = it }
+    } else {
+        ScreenIntro("Direktori usaha", if (admin) "Pilih usaha untuk memeriksa identitas dan mencatat hasil verifikasi."
+            else "Pilih usaha untuk melihat portofolio, penilaian, dan riwayat transaksi.")
+        if (entries == null) {
+            Hint(if (model.busy) "Memuat daftar usaha…" else "Pilih Perbarui untuk memuat daftar usaha.")
+        } else if (entries.isEmpty()) {
+            EmptyMessage("Belum ada profil usaha", "Penyedia bisa menerbitkan profil setelah mendapat akses aset.")
+        } else {
+            for (entry in entries) {
+                val id = entry.getLong("provider_id")
+                val verified = if (entry.getBoolean("verified")) "Terverifikasi" else "Tanpa verifikasi"
+                MenuTile(Mark.Shop, entry.text("name"), "Penyedia #$id · $verified") {
+                    selected = id
+                    model.submit(refresh = false) { api -> detail = api.get("businesses/$id") }
                 }
             }
         }
@@ -140,13 +169,33 @@ internal fun BusinessDirectory(model: AppModel, close: () -> Unit) {
 }
 
 @Composable
+private fun RadioChoices(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    val enabled = !LocalBusy.current
+    Column(Modifier.fillMaxWidth().selectableGroup()) {
+        for ((value, label) in options) {
+            val checked = value == selected
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .selectable(checked, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+                .padding(horizontal = gap, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                RadioButton(checked, onClick = null, enabled = enabled)
+                Text(label)
+            }
+        }
+    }
+}
+
+@Composable
 private fun AdminVerification(model: AppModel, card: JSONObject, saved: (JSONObject) -> Unit) {
     HorizontalDivider()
     Heading("Verifikasi oleh admin")
+    Fact("Nama usaha", card.text("name"))
+    Fact("Penyedia", "#${card.getLong("provider_id")}")
     Hint("Cocokkan nama dan nomor penyedia dengan bukti di luar aplikasi. Jangan unggah dokumen pribadi.")
     var decision by remember { mutableStateOf("") }
     val negative = if (card.getBoolean("verified")) "Cabut verifikasi" else "Tidak terverifikasi"
-    Choice("Hasil pemeriksaan", decision, listOf("yes" to "Terverifikasi", "no" to negative)) { decision = it }
+    Heading("Hasil pemeriksaan")
+    RadioChoices(remember(negative) { listOf("yes" to "Terverifikasi", "no" to negative) }, decision) { decision = it }
     Action("Catat hasil pemeriksaan", enabled = decision.isNotBlank()) {
         model.submit("Hasil verifikasi dicatat.", refresh = false) { api ->
             saved(api.put("admin/businesses/${card.getLong("provider_id")}/verification",
@@ -160,11 +209,10 @@ internal fun ProposalBusiness(model: AppModel, providerId: Long) {
     var detail by remember(providerId, model.revision) { mutableStateOf<JSONObject?>(null) }
     val card = detail
     if (card == null) {
-        Secondary("Lihat profil dan ulasan penyedia") {
+        MenuTile(Mark.Shop, "Lihat profil dan ulasan penyedia", "Penyedia #$providerId") {
             model.submit(refresh = false) { api -> detail = api.get("businesses/$providerId") }
         }
     } else {
-        HorizontalDivider()
         BusinessFacts(card)
         Secondary("Tutup profil penyedia") { detail = null }
     }
@@ -180,8 +228,12 @@ internal fun TaskReview(model: AppModel, order: JSONObject, task: JSONObject) {
     var sent by remember(id) { mutableStateOf<JSONObject?>(null) }
     val review = task.optJSONObject("review") ?: sent
     if (review != null) {
+        HorizontalDivider()
         Fact("Penilaian pemesan", "${review.getInt("rating")} dari 5")
-        if (review.text("comment").isNotBlank()) Text(review.text("comment"))
+        if (review.text("comment").isNotBlank()) {
+            Hint("Catatan untuk penyedia")
+            Text(review.text("comment"))
+        }
     } else if (order.getBoolean("is_owner")) {
         var editing by rememberSaveable(id) { mutableStateOf(false) }
         if (!editing) {
@@ -190,11 +242,13 @@ internal fun TaskReview(model: AppModel, order: JSONObject, task: JSONObject) {
         }
         var rating by rememberSaveable(id) { mutableStateOf("") }
         var comment by rememberSaveable(id) { mutableStateOf("") }
+        HorizontalDivider()
         Heading("Ulasan untuk penyedia #${task.getLong("provider_id")}")
         Hint("Nilai masuk ke rata-rata publik. Ulasan hanya bisa dikirim satu kali.")
-        Choice("Nilai hasil", rating, ratings) { rating = it }
+        Heading("Nilai hasil")
+        RadioChoices(ratings, rating) { rating = it }
         Field("Catatan (opsional)", comment) { comment = it }
-        Hint("Hanya untuk Anda dan penyedia bagian ini. Maksimal 600 karakter. Jangan sertakan data pribadi.")
+        Hint("Hanya kamu dan penyedia yang bisa membaca catatan ini. Maksimal 600 karakter. Jangan sertakan data pribadi.")
         Action("Kirim ulasan", enabled = rating.isNotBlank()) {
             model.submit("Ulasan berhasil dikirim.") { api ->
                 sent = api.post("tasks/$id/review", json("rating" to rating.toInt(),

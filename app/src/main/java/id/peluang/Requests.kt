@@ -1,14 +1,10 @@
 package id.peluang
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,10 +12,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -31,6 +27,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
@@ -40,13 +37,13 @@ import kotlin.math.roundToInt
 
 private enum class RequestStep { Need, Region, Quantity, Budget, Schedule, Split, Review }
 
-private data class MenuOption(val title: String, val unit: String, val mark: Mark)
+private data class MenuOption(val title: String, val unit: String)
 private val menus = listOf(
-    MenuOption("Nasi ayam bakar", "kotak", Mark.Box),
-    MenuOption("Nasi ayam", "kotak", Mark.Shop),
-    MenuOption("Kudapan rapat", "kotak", Mark.Box),
-    MenuOption("Paket sarapan", "paket", Mark.Bag),
-    MenuOption("Kopi susu", "gelas", Mark.Request),
+    MenuOption("Nasi ayam bakar", "kotak"),
+    MenuOption("Nasi ayam", "kotak"),
+    MenuOption("Kudapan rapat", "kotak"),
+    MenuOption("Paket sarapan", "paket"),
+    MenuOption("Kopi susu", "gelas"),
 )
 private val quantities = intArrayOf(0, 1, 5, 10, 25, 50, 75, 100, 150, 200, 250, 300, 350, 400)
 private val budgets = listOf(1_000_000L, 2_500_000L, 5_000_000L)
@@ -142,30 +139,23 @@ private fun JSONObject.time(field: String): Instant? =
 
 @Composable
 private fun OptionRow(
-    title: String, selected: Boolean, mark: Mark? = null,
+    title: String, selected: Boolean, unit: String? = null,
     onClick: () -> Unit,
 ) {
     val enabled = !LocalBusy.current
-    val tint = MaterialTheme.colorScheme.primary
-    Surface(shape = controlShape, border = if (selected) BorderStroke(2.dp, tint)
-        else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
-            .selectable(selected, enabled, Role.RadioButton, onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (mark != null) {
-                Box(Modifier.size(32.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center) { Glyph(mark, tint, 19.dp) }
-            }
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            RadioButton(selected, onClick = null, enabled = enabled)
-        }
+    Row(Modifier.fillMaxWidth().selectable(selected, enabled, Role.RadioButton, onClick)
+        .heightIn(min = 56.dp).padding(vertical = gap),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected, onClick = null, enabled = enabled)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        if (unit != null) Hint(unit)
     }
 }
 
 @Composable
 private fun NeedStep(draft: RequestDraft) {
-    ScreenIntro("Apa yang kamu butuhkan?", "Pilih menu untuk acaramu atau tulis kebutuhan lain.")
+    ScreenIntro("Apa yang kamu butuhkan?", "Pilih menu atau tulis kebutuhan lain.")
     val selected = menus.firstOrNull { draft.category == "Katering" && it.title == draft.specification }
     if (draft.custom) {
         Field("Kategori", draft.category) { draft.category = it }
@@ -176,9 +166,9 @@ private fun NeedStep(draft: RequestDraft) {
         }
         return
     }
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(gap)) {
+    Column(Modifier.selectableGroup()) {
         menus.forEach { option ->
-            OptionRow(option.title, option == selected, option.mark) {
+            OptionRow(option.title, option == selected, option.unit) {
                 if (option != selected) {
                     draft.category = "Katering"
                     draft.specification = option.title
@@ -186,16 +176,22 @@ private fun NeedStep(draft: RequestDraft) {
                 }
             }
         }
+        HorizontalDivider()
         val hasCustom = selected == null && (draft.category.isNotBlank() || draft.specification.isNotBlank())
-        OptionRow("Kebutuhan lain", hasCustom, Mark.Request) { draft.custom = true }
+        OptionRow("Kebutuhan lain", hasCustom) { draft.custom = true }
     }
 }
 
 @Composable
 private fun QuantityFields(draft: RequestDraft) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.weight(1f)) { Field("Jumlah", draft.quantity, numeric = true) { draft.quantity = it } }
-        Box(Modifier.weight(1f)) { Field("Satuan", draft.unit) { draft.unit = it } }
+    if (LocalDensity.current.fontScale > 1.25f) {
+        Field("Jumlah", draft.quantity, numeric = true) { draft.quantity = it }
+        Field("Satuan", draft.unit) { draft.unit = it }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.weight(1f)) { Field("Jumlah", draft.quantity, numeric = true) { draft.quantity = it } }
+            Box(Modifier.weight(1f)) { Field("Satuan", draft.unit) { draft.unit = it } }
+        }
     }
     when (draft.unit.trim().lowercase()) {
         "hari" -> Hint("Sewa maksimal 24 jam. Isi jumlah dengan banyaknya aset.")
@@ -206,19 +202,15 @@ private fun QuantityFields(draft: RequestDraft) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuantityStep(draft: RequestDraft) {
-    ScreenIntro("Berapa banyak yang kamu butuhkan?")
+    ScreenIntro("Berapa jumlahnya?")
     val amount = draft.quantity.trim().toIntOrNull()?.takeIf { it in 1..100_000 }
     val index = quantities.indices.minBy { abs(quantities[it] - (amount ?: 0)) }
     val label = if (amount == null) "Pilih jumlah" else "$amount ${draft.unit.trim()}".trim()
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center)
-        val context = listOf(draft.specification.ifBlank { draft.category }, draft.region)
-            .filter(String::isNotBlank).joinToString(" · ")
-        if (context.isNotBlank()) Text(context, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
+    val context = listOf(draft.specification.ifBlank { draft.category }, draft.region)
+        .filter(String::isNotBlank).joinToString(" · ")
+    if (context.isNotBlank()) Hint(context)
+    Text(label, Modifier.fillMaxWidth(), style = MaterialTheme.typography.headlineLarge,
+        color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center)
     Slider(value = index.toFloat(), onValueChange = {
         val selected = quantities[it.roundToInt()]
         draft.quantity = if (selected == 0) "" else selected.toString()
@@ -226,25 +218,31 @@ private fun QuantityStep(draft: RequestDraft) {
         contentDescription = "Geser untuk mengubah jumlah"
         stateDescription = label
     }, enabled = !LocalBusy.current, valueRange = 0f..quantities.lastIndex.toFloat(), steps = quantities.size - 2)
+    Hint("Geser hingga 400 atau ketik jumlah lain.")
+    QuantityFields(draft)
     if (amount == null && draft.quantity.isNotBlank()) {
         Text("Jumlah harus bilangan bulat 1–100.000.", color = MaterialTheme.colorScheme.error)
-    } else {
-        Text("Geser hingga 400 atau ketik jumlah lain.", Modifier.fillMaxWidth(),
-            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
     }
-    QuantityFields(draft)
 }
 
 @Composable
 private fun BudgetField(draft: RequestDraft) {
     Field("Anggaran total (Rp)", draft.budget, numeric = true) { draft.budget = it }
-    Hint("Tulis angka tanpa titik atau koma, misalnya 3000000.")
+    val quantity = draft.quantity.trim().toLongOrNull()
+    val budget = draft.budget.trim().toLongOrNull()
+    if (quantity != null && quantity > 0 && budget != null && budget > 0 && draft.unit.isNotBlank()) {
+        Text("Batas per ${draft.unit}: ${rupiah(budget / quantity)}",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+    } else {
+        Hint("Tulis angka tanpa titik atau koma, misalnya 3000000.")
+    }
 }
 
 @Composable
 private fun ScheduleFields(draft: RequestDraft) {
     TimeField("Tenggat", draft.deadline) { draft.deadline = it }
-    Hint("Tenggat paling lambat saat pekerjaan dimulai.")
+    Hint("Batas waktu penawaran tidak boleh lewat dari waktu mulai.")
     TimeField("Mulai", draft.start) { draft.start = it }
     TimeField("Selesai", draft.end) { draft.end = it }
 }
@@ -255,7 +253,7 @@ private fun GuidedStep(draft: RequestDraft, step: RequestStep) {
         RequestStep.Need -> NeedStep(draft)
         RequestStep.Region -> {
             ScreenIntro("Di mana lokasinya?", "Mitra dicari di wilayah yang kamu pilih.")
-            OptionRow("Bandung", draft.region.trim().equals("Bandung", ignoreCase = true), Mark.Home) {
+            OptionRow("Bandung", draft.region.trim().equals("Bandung", ignoreCase = true)) {
                 draft.region = "Bandung"
             }
             Field("Wilayah", draft.region) { draft.region = it }
@@ -263,29 +261,22 @@ private fun GuidedStep(draft: RequestDraft, step: RequestStep) {
         }
         RequestStep.Quantity -> QuantityStep(draft)
         RequestStep.Budget -> {
-            ScreenIntro("Berapa anggaranmu?", "Pilih anggaran total atau masukkan nominal lain.")
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ScreenIntro("Berapa anggaranmu?", "Pilih total anggaran atau ketik nominal lain.")
+            val current = draft.budget.trim().toLongOrNull()
+            Column(Modifier.selectableGroup()) {
                 budgets.forEach { amount ->
-                    OptionRow(rupiah(amount), draft.budget.trim().toLongOrNull() == amount) {
-                        draft.budget = amount.toString()
-                    }
+                    OptionRow(rupiah(amount), current == amount) { draft.budget = amount.toString() }
                 }
             }
             BudgetField(draft)
-            val quantity = draft.quantity.trim().toLongOrNull()
-            val budget = draft.budget.trim().toLongOrNull()
-            if (quantity != null && quantity > 0 && budget != null && budget > 0 && draft.unit.isNotBlank()) {
-                Text("Batas per ${draft.unit}: ${rupiah(budget / quantity)}", Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
-            }
         }
         RequestStep.Schedule -> {
             ScreenIntro("Kapan kamu membutuhkannya?", "Pilih tanggal dan jam dalam WIB.")
-            Block("Jadwal (WIB)") { ScheduleFields(draft) }
+            ScheduleFields(draft)
         }
         RequestStep.Split -> {
-            ScreenIntro("Boleh dibagi ke beberapa mitra?", "Satu slot adalah waktu kerja yang ditawarkan mitra.")
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ScreenIntro("Boleh dibagi ke beberapa slot?", "Satu slot adalah waktu kerja yang ditawarkan mitra.")
+            Column(Modifier.selectableGroup()) {
                 splitOptions.forEach { (value, label) ->
                     OptionRow(label, draft.split == value) { draft.split = value }
                 }
@@ -314,14 +305,13 @@ private fun ExtractRequest(model: AppModel, text: String, change: (String) -> Un
         }
     }
 
-    ScreenIntro("Draf dari pesan", "Tempel pesan panitia tanpa nama, kontak, atau alamat lengkap.")
-    Block("Pesan asli") {
-        Field("Pesan kebutuhan", text, onChange = change)
-        if (length > 1000) {
-            Text("Kurangi ${length - 1000} karakter.", color = MaterialTheme.colorScheme.error)
-        } else {
-            Hint("$length / 1.000 karakter")
-        }
+    ScreenIntro("Draf dari pesan", "Hapus nama, kontak, dan alamat lengkap sebelum menempel pesan.")
+    Field("Pesan kebutuhan", text, onChange = change)
+    if (length > 1000) {
+        Text("Kurangi ${length - 1000} karakter.", color = MaterialTheme.colorScheme.error)
+    } else {
+        Text("$length / 1.000 karakter", Modifier.fillMaxWidth(), textAlign = TextAlign.End,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     val response = result
     if (response == null) {
@@ -329,23 +319,24 @@ private fun ExtractRequest(model: AppModel, text: String, change: (String) -> Un
         if (feedback.isNotBlank()) {
             Text(feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
         }
-        Notice("Hanya pilihan dengan AI yang mengirim isi pesan ke layanan AI.")
+        Notice("Jika memilih “Susun draf dengan AI”, isi pesan akan dikirim ke layanan AI.")
         Action("Susun draf dengan AI", canRead) { extract(true) }
         Secondary("Baca tanpa AI", canRead) { extract(false) }
-        TextButton(onClick = { review(RequestDraft(JSONObject())) }, enabled = !model.busy) { Text("Isi sendiri") }
+        TextButton(onClick = { review(RequestDraft(JSONObject())) }, enabled = !model.busy,
+            modifier = Modifier.fillMaxWidth()) { Text("Isi sendiri") }
     } else {
         val draft = response.getJSONObject("draft")
         val questions = response.getJSONArray("questions")
         Block("Hasil pembacaan") {
-            Fact("Menu", draft.text("specification").ifBlank { "Perlu diperjelas" })
-            Fact("Jumlah", draft.text("quantity").ifBlank { "Belum pasti" })
-            Fact("Satuan", draft.text("unit").ifBlank { "Belum pasti" })
-            Fact("Pantangan dan syarat", draft.text("quality_standard").ifBlank { "Periksa pesan asli" })
-            Text(if (questions.length() == 0) "Periksa semua rincian sebelum menyimpan."
+            Text(if (questions.length() == 0) "Cocokkan semua rincian dengan pesan asli."
                 else "${questions.length()} isian perlu dilengkapi.",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            RequestTerms(draft)
+            if (draft.text("quality_standard").isBlank()) Hint("Periksa kembali pantangan dan syarat di pesan asli.")
+            Heading("Jadwal (WIB)")
+            RequestSchedule(draft)
         }
-        Hint("Bandingkan dengan pesan asli. Anda bisa mengubah draf sebelum menerbitkannya.")
+        Hint("Kamu masih bisa mengubah draf sebelum menyimpannya.")
         Action("Periksa dan lengkapi draf") {
             review(RequestDraft(draft, questions = List(questions.length()) { questions.getString(it) }))
         }
@@ -367,26 +358,21 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
     }
     val step = draft.step
     if (step != null) {
-        StepTrack((step.ordinal + 1f) / RequestStep.entries.size)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Langkah ${step.ordinal + 1} dari ${RequestStep.entries.size}",
+                style = MaterialTheme.typography.labelMedium)
+            Box(Modifier.weight(1f)) { StepTrack((step.ordinal + 1f) / RequestStep.entries.size) }
+        }
         if (step != RequestStep.Review) {
             val viewport = with(LocalDensity.current) { LocalPageScroll.current.viewportSize.toDp() }
-            val offset = remember { Animatable(0f) }
-            var previous by remember { mutableStateOf(step) }
-            LaunchedEffect(step) {
-                if (previous != step) {
-                    offset.snapTo(if (step > previous) .3f else -.3f)
-                    previous = step
-                    offset.animateTo(0f, tween(330))
-                }
-            }
             // Parent scrolls on compact displays and with the keyboard open.
-            Column(Modifier.fillMaxWidth().heightIn(min = (viewport - 50.dp).coerceAtLeast(0.dp)),
+            Column(Modifier.fillMaxWidth().heightIn(min = (viewport - 72.dp).coerceAtLeast(0.dp)),
                 verticalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.fillMaxWidth().graphicsLayer { translationX = size.width * offset.value }
-                    .padding(bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GuidedStep(draft, step)
                 }
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                     Action("Lanjut") { draft.step = RequestStep.entries[step.ordinal + 1] }
                     TextButton(onClick = ::save, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
                         Text("Simpan draf")
@@ -413,14 +399,13 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
     } else if (draft.published) {
         Notice("Perubahan, termasuk standar mutu, membatalkan usulan aktif. Semua pihak harus menyetujui versi baru.")
     } else {
-        Hint("Anda bisa menyimpan draf meski belum semua kolom terisi.")
+        Hint("Draf bisa disimpan meski belum lengkap.")
     }
     Block("Rincian kebutuhan") {
         Field("Kategori", draft.category) { draft.category = it }
-        Field("Wilayah", draft.region) { draft.region = it }
         Field("Spesifikasi", draft.specification) { draft.specification = it }
+        Field("Wilayah", draft.region) { draft.region = it }
     }
-    QualityFields(draft.quality)
     Block("Jumlah dan anggaran") {
         QuantityFields(draft)
         BudgetField(draft)
@@ -430,6 +415,7 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
         Hint("Pilih tanggal dan jam atau ketik dalam WIB, misalnya 2030-01-12 08:00.")
         ScheduleFields(draft)
     }
+    QualityFields(draft.quality)
     Action(if (draft.published) "Simpan perubahan" else "Simpan draf", onClick = ::save)
     TextButton(onClick = { onClose(null) }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) {
         Text(if (draft.questions != null) "Kembali ke pesan" else "Batal")
@@ -437,8 +423,9 @@ private fun RequestForm(model: AppModel, draft: RequestDraft, onClose: (JSONObje
 }
 
 @Composable
-private fun RequestTerms(row: JSONObject) {
+internal fun RequestTerms(row: JSONObject) {
     fun value(field: String) = row.text(field).ifBlank { "Belum diisi" }
+    Text(row.text("specification").ifBlank { "Spesifikasi belum diisi" }, style = MaterialTheme.typography.titleLarge)
     Fact("Kategori", value("category"))
     Fact("Wilayah", value("region"))
     if (row.isNull("quantity") || row.isNull("unit")) {
@@ -449,14 +436,11 @@ private fun RequestTerms(row: JSONObject) {
     }
     Fact("Anggaran total", if (row.isNull("budget_idr")) "Belum diisi" else rupiah(row.getLong("budget_idr")))
     Fact("Pembagian", splitOptions.first { it.first == row.text("splittable") }.second)
-    HorizontalDivider()
-    Heading("Spesifikasi")
-    Text(value("specification"))
     QualityTerms(row)
 }
 
 @Composable
-private fun RequestSchedule(row: JSONObject) {
+internal fun RequestSchedule(row: JSONObject) {
     fun date(field: String) = wib(row.text(field)).ifBlank { "Belum diisi" }
     Fact("Tenggat", date("deadline"))
     Fact("Mulai", date("starts_at"))
@@ -471,7 +455,7 @@ private fun CalculateAllocation(model: AppModel, id: Long, onCopy: (RequestDraft
         val shortage = plan.getLong("shortage")
         val over = plan.getLong("over_budget_idr")
         val unit = plan.text("unit")
-        AccentPanel("Proposal versi ${plan.getLong("version")}") {
+        Block("Usulan versi ${plan.getLong("version")}") {
             Fact("Teralokasi", "${plan.getLong("quantity") - shortage} $unit")
             Fact("Total", rupiah(plan.getLong("total_idr")))
             if (over > 0) Notice("Biaya melebihi anggaran sebesar ${rupiah(over)}.")
@@ -489,7 +473,7 @@ private fun CalculateAllocation(model: AppModel, id: Long, onCopy: (RequestDraft
     }
 }
 
-private fun JSONObject.requestStatus() = when (text("status")) {
+internal fun JSONObject.requestStatus() = when (text("status")) {
     "draft" -> "Draf"
     "published" -> "Terbit"
     "confirmed" -> "Dikonfirmasi"
@@ -497,10 +481,12 @@ private fun JSONObject.requestStatus() = when (text("status")) {
 }
 
 @Composable
-fun Requests(model: AppModel) {
+fun Requests(model: AppModel, startCreating: Boolean = false) {
     var requests by remember { mutableStateOf<List<JSONObject>?>(null) }
     var review by remember { mutableStateOf<JSONObject?>(null) }
-    var editor by remember { mutableStateOf<RequestDraft?>(null) }
+    var editor by remember {
+        mutableStateOf(if (startCreating && model.targetId == null && model.copyRequest == null) RequestDraft() else null)
+    }
     var extracting by remember { mutableStateOf(false) }
     var story by remember { mutableStateOf("") }
     val draft = editor
@@ -549,7 +535,7 @@ fun Requests(model: AppModel) {
             val id = row.getLong("id")
             val status = row.text("status")
             ScreenIntro("Permintaan #$id · ${row.requestStatus()}")
-            AccentPanel("Rincian kebutuhan") { RequestTerms(row) }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) { RequestTerms(row) }
             Block("Jadwal (WIB)") { RequestSchedule(row) }
             if (status == "draft" || status == "published") {
                 val missing = requestLabels.filterKeys(row::isNull).values
@@ -583,37 +569,51 @@ fun Requests(model: AppModel) {
             TextButton(onClick = { review = null }, enabled = !model.busy) { Text("Kembali ke daftar") }
         }
         else -> {
-            ScreenIntro("Permintaan saya", "Mulai dengan beberapa pilihan atau ceritakan kebutuhanmu.")
-            MenuTile(Mark.Request, "Buat permintaan", "Pilih kebutuhan, jumlah, dan jadwal") { editor = RequestDraft() }
-            MenuTile(Mark.Chat, "Buat draf dengan AI", "Susun permintaan dari cerita") { extracting = true }
+            ScreenIntro("Permintaan saya")
+            Action("Buat permintaan") { editor = RequestDraft() }
+            MenuTile(Mark.Chat, "Buat draf dengan AI", "Tempel pesan panitia atau baca tanpa AI") { extracting = true }
             if (requests?.isEmpty() == true) {
                 EmptyMessage("Belum ada permintaan", "Draf yang kamu simpan akan muncul di sini.")
             } else if (requests != null) {
-                Heading("Daftar permintaan")
+                Heading("${requests?.size} permintaan")
             }
             requests?.forEach { item ->
                 val id = item.getLong("id")
                 key(id) {
-                    val summary = listOf(item.text("region"), "${item.text("quantity")} ${item.text("unit")}".trim())
-                        .filter(String::isNotBlank).joinToString(" · ")
-                    Surface(onClick = { model.submit(refresh = false) { api -> review = api.get("requests/$id") } },
-                        modifier = Modifier.fillMaxWidth(), enabled = !model.busy, shape = sheetShape) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(gap)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                                Text("${item.text("category").ifBlank { "Tanpa kategori" }} · #$id",
-                                    Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                StatusTag(item.requestStatus())
-                            }
-                            if (summary.isNotBlank()) Text(summary)
-                            if (!item.isNull("deadline")) Hint("Tenggat ${wib(item.text("deadline"))} WIB")
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                                Text("Tinjau permintaan", style = MaterialTheme.typography.labelLarge)
-                                Glyph(Mark.Forward, size = 18.dp)
-                            }
+                    HorizontalDivider()
+                    Column(Modifier.fillMaxWidth().clickable(enabled = !model.busy, role = Role.Button) {
+                        model.submit(refresh = false) { api -> review = api.get("requests/$id") }
+                    }.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RequestIdentity(id, item.requestStatus())
+                        Text(item.text("specification").ifBlank { item.text("category").ifBlank { "Tanpa kategori" } },
+                            style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val summary = listOf("${item.text("quantity")} ${item.text("unit")}".trim(), item.text("region"),
+                            if (item.isNull("budget_idr")) "" else rupiah(item.getLong("budget_idr")))
+                            .filter(String::isNotBlank).joinToString(" · ")
+                        if (summary.isNotBlank()) Text(summary)
+                        if (!item.isNull("deadline")) Hint("Tenggat ${wib(item.text("deadline"))} WIB")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            Text("Tinjau permintaan", style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary)
+                            Glyph(Mark.Forward, MaterialTheme.colorScheme.primary, 18.dp)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RequestIdentity(id: Long, status: String) {
+    if (LocalDensity.current.fontScale > 1.25f) {
+        Heading("Permintaan #$id")
+        StatusTag(status)
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Heading("Permintaan #$id") }
+            StatusTag(status)
         }
     }
 }
@@ -633,27 +633,33 @@ fun Opportunities(model: AppModel) {
         items = response.rows("items")
         emptyReason = response.text("empty_reason")
     }
-    ScreenIntro("Peluang yang cocok", "Temukan permintaan yang sesuai dengan slotmu.")
+    ScreenIntro("Peluang yang cocok")
     val rows = items ?: return
     if (rows.isEmpty()) {
         EmptyMessage("Belum ada peluang yang cocok", emptyReason)
         return
     }
+    val scroll = LocalPageScroll.current
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
     var filtersOpen by remember { mutableStateOf(false) }
     val filtering = search.isNotEmpty() || interest.isNotEmpty() || enough
-    if (!filtersOpen) {
-        MenuTile(Mark.Shop, "Cari peluang",
-            if (filtering) "Filter aktif · Ketuk untuk mengubah" else "Kata kunci, status minat, atau kapasitas") {
-            filtersOpen = true
+    if (filtersOpen) {
+        Field("Kata kunci", search) { search = it }
+        Hint("Cari kategori, wilayah, spesifikasi, satuan, atau nama aset.")
+        Choice("Status minat", interest, interestOptions) { interest = it }
+        Toggle("Kapasitas cukup untuk seluruh permintaan", enough) { enough = it }
+        Action("Lihat hasil") {
+            focus.clearFocus()
+            filtersOpen = false
         }
     } else {
-        Block("Cari peluang") {
-            Field("Kata kunci", search) { search = it }
-            Hint("Cari kategori, wilayah, spesifikasi, satuan, atau nama aset.")
-            Choice("Status minat", interest, interestOptions) { interest = it }
-            Toggle("Kapasitas cukup untuk seluruh permintaan", enough) { enough = it }
-            Action("Lihat hasil") { filtersOpen = false }
-        }
+        val summary = if (filtering) buildList {
+            if (search.isNotBlank()) add(search.trim())
+            if (interest.isNotEmpty()) add(interestOptions.first { it.first == interest }.second)
+            if (enough) add("Kapasitas cukup")
+        }.joinToString(" · ") else "Kata kunci, status minat, atau kapasitas"
+        MenuTile(Mark.Shop, "Cari peluang", summary) { filtersOpen = true }
     }
     if (filtering) {
         TextButton(onClick = {
@@ -664,7 +670,7 @@ fun Opportunities(model: AppModel) {
     }
     val query = search.trim()
     val filtered = remember(rows, query, interest, enough) {
-        rows.filter { row ->
+        if (query.isEmpty() && interest.isEmpty() && !enough) rows else rows.filter { row ->
             (interest.isEmpty() || row.getBoolean("interested") == interest.toBoolean()) &&
                 (!enough || row.getLong("available") >= row.getLong("quantity")) &&
                 (query.isEmpty() || searchFields.any { row.text(it).contains(query, ignoreCase = true) })
@@ -688,34 +694,31 @@ fun Opportunities(model: AppModel) {
                     if (interested) api.delete(path) else api.post(path)
                 }
             }
-            var expanded by remember { mutableStateOf(false) }
-            val status = if (interested) "Diminati" else "Belum diminati"
-            MenuTile(if (interested) Mark.Bag else Mark.Box,
-                "${row.text("category")} · ${row.text("quantity")} $unit",
-                "#$id · ${row.text("region")} · ${row.text("asset_name")} · $status") { expanded = !expanded }
-            if (expanded) {
-                AccentPanel("Permintaan #$id") {
-                    StatusTag(status)
-                    Hint(row.text("reason"))
-                    RequestTerms(row)
-                    HorizontalDivider()
-                    Heading("Jadwal permintaan (WIB)")
-                    RequestSchedule(row)
+            HorizontalDivider(thickness = 2.dp)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                RequestIdentity(id, if (interested) "Diminati" else "Belum diminati")
+                RequestTerms(row)
+                Heading("Jadwal permintaan (WIB)")
+                RequestSchedule(row)
+            }
+            Block("Slot kamu #$slot") {
+                Fact("Aset", row.text("asset_name"))
+                Fact("Tersedia", "$available $unit")
+                Fact("Tarif kamu", "${rupiah(row.getLong("rate_idr"))} per $unit")
+                Fact("Mulai (WIB)", wib(row.text("slot_starts_at")))
+                Fact("Selesai (WIB)", wib(row.text("slot_ends_at")))
+                Fact("Sumber", if (row.text("source") == "internal") "PeluangAI" else row.text("source"))
+                Hint(row.text("reason"))
+                if (interested) {
+                    Notice("Menarik minat akan membatalkan usulan aktif.")
+                    Secondary("Tarik minat", onClick = changeInterest)
+                } else {
+                    Action("Nyatakan minat", onClick = changeInterest)
                 }
-                Block("Slot Anda #$slot") {
-                    Fact("Tersedia", "$available $unit")
-                    Fact("Tarif Anda", "${rupiah(row.getLong("rate_idr"))} per $unit")
-                    Fact("Mulai (WIB)", wib(row.text("slot_starts_at")))
-                    Fact("Selesai (WIB)", wib(row.text("slot_ends_at")))
-                    Fact("Sumber", if (row.text("source") == "internal") "PeluangAI" else row.text("source"))
-                    if (interested) {
-                        Notice("Menarik minat akan membatalkan proposal aktif.")
-                        Secondary("Tarik minat", onClick = changeInterest)
-                    } else {
-                        Action("Nyatakan minat", onClick = changeInterest)
-                    }
-                    TextButton(onClick = { expanded = false }, enabled = !model.busy) { Text("Tutup rincian") }
-                }
+                TextButton(onClick = {
+                    focus.clearFocus()
+                    scope.launch { scroll.scrollTo(0) }
+                }, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text("Kembali ke pencarian") }
             }
         }
     }

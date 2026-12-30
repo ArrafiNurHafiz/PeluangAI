@@ -8,15 +8,16 @@ API menangani akun, kapasitas UMKM, kebutuhan, minat, pembagian pesanan, tawaran
 
 ## Mencoba aplikasi Android tanpa menyiapkan server
 
-1. Dari HP **Android 8.0 atau lebih baru**, [unduh PeluangAI.apk](https://github.com/ArrafiNurHafiz/PeluangAI/releases/download/v1.0.0-beta.2/PeluangAI.apk) atau buka [GitHub Release v1.0.0-beta.2](https://github.com/ArrafiNurHafiz/PeluangAI/releases/tag/v1.0.0-beta.2). Ini versi debug untuk demonstrasi, bukan untuk akun produksi.
+1. Dari HP **Android 8.0 atau lebih baru**, [unduh PeluangAI.apk](https://github.com/ArrafiNurHafiz/PeluangAI/releases/download/v1.0.0-beta.3/PeluangAI.apk) atau buka [GitHub Release v1.0.0-beta.3](https://github.com/ArrafiNurHafiz/PeluangAI/releases/tag/v1.0.0-beta.3). Ini versi debug untuk demonstrasi, bukan untuk akun produksi.
 2. Buka APK. Jika diminta, izinkan pemasangan dari aplikasi pengunduh tersebut saja. Setelah instalasi, nonaktifkan kembali izin itu. Sambungkan HP ke internet. Server sudah dikonfigurasi di APK.
 3. Pilih **Mulai → Panitia Acara → Asisten → Cek kebutuhan**. Pilih permintaan katering terbit untuk 400 kotak, lalu tekan **Analisis kebutuhan**. Tidak perlu mendaftar atau memasukkan sandi. Sesi berlaku 30 menit; data demo dipakai bersama. Jangan masukkan data pribadi.
-4. Buka **Aktivitas asisten** untuk melihat hasil pencarian mitra, durasi dan ID operasi. Pada data awal, Sari dan Rasa masing-masing menyediakan 150 kotak, Nusa 100 kotak. Total Rp4.375.000 dari anggaran Rp5.000.000. Hasil berubah jika peserta mengubah kapasitas atau tarif. Analisis tidak memesan kuota.
-5. Untuk uji tanpa mengubah transaksi, berhenti di sini dan pilih **Keluar**. Jika AI tidak tersedia, periksa koneksi dan pilih **Coba lagi**. **Buat usulan** di **Kebutuhan** membuat usulan baru dan membatalkan persetujuan versi sebelumnya. Koordinasikan langkah itu dengan peserta lain.
+4. Periksa **Aktivitas asisten** untuk melihat hasil pencarian mitra, durasi dan ID operasi. Pada data awal, tiga dapur memasok 150, 150 dan 100 kotak. Total Rp4.375.000 dari anggaran Rp5.000.000. Hasil berubah jika peserta mengubah kapasitas atau tarif. Analisis tidak memesan kuota.
+5. Untuk memeriksa risiko, pilih **Pesanan**, buka pesanan aktif 400 kotak, lalu di **Pemulihan porsi** pilih tugas 100 kotak dan tekan **Simulasikan kehilangan dapur**. Bandingkan hasilnya dengan **Tinjau risiko dengan AI**. Pada data awal, 300 kotak tetap tercakup tetapi tidak ada kapasitas pengganti meski tersisa Rp625.000.
+6. Untuk melihat sisi penyedia, pilih **Beranda → Keluar → Mulai → Dapur Melati → Cari peluang**. Kembali ke beranda untuk keluar. Gunakan data demo saja. Jangan memilih **Buat usulan** jika hanya ingin melihat hasil: usulan baru membatalkan persetujuan versi sebelumnya.
 
 ## Teknologi dan lisensi
 
-Klien memakai Kotlin, Jetpack Compose dan OkHttp. Server memakai Python, FastAPI, PostgreSQL dan layanan model melalui penghubung Hermes atau 9Router. Kode PeluangAI tidak diberikan dengan lisensi sumber terbuka. Terima kasih kepada pembuat [Fixel dan Instrument Serif](app/src/main/assets/licenses/) serta pengelola pustaka yang tercantum di [Android](app/build.gradle.kts) dan [API](apps/api/pyproject.toml). Lisensi komponen pihak ketiga tetap berlaku.
+Klien memakai Kotlin, Jetpack Compose dan OkHttp. Server memakai Python, FastAPI, PostgreSQL dan layanan model melalui penghubung Hermes atau 9Router. Kode PeluangAI tidak diberikan dengan lisensi sumber terbuka. Terima kasih kepada pembuat [Fixel, Plus Jakarta Sans, dan Instrument Serif](app/src/main/assets/licenses/) serta pengelola pustaka yang tercantum di [Android](app/build.gradle.kts) dan [API](apps/api/pyproject.toml). Lisensi komponen pihak ketiga tetap berlaku.
 
 ## Hosting di Vercel
 
@@ -45,7 +46,9 @@ Gunakan nilai `PUBLIC_ORIGIN` yang sama di Vercel dan saat membangun aplikasi: o
 
 ## Alur aplikasi Android
 
-Beranda menampilkan tindakan mendesak dan laporan hasil diterima, bukan bukti pembayaran. Di **Kebutuhan**, tinjau draf pesan, standar mutu, serta simulasi Hemat, Dapur paling sedikit, dan Cadangan. Simulasi tidak mengubah persetujuan. Di **Pesanan**, periksa progres dapur, catat pemeriksaan, dan beri ulasan setelah penerimaan. Titik pengambilan opsional hanya untuk perbandingan jarak garis lurus di HP.
+Pada versi pengembangan, pilih **Pemesan** di beranda untuk langsung **Buat permintaan** atau **Usaha saya** untuk mencari peluang dan mengatur kapasitas. Profil demo langsung membuka bagian sesuai peran. Berpindah bagian tidak mengganti akun atau hak akses. Pengingat mendesak tetap terlihat di kedua bagian. **Laporan pemenuhan** merangkum hasil yang diterima, bukan bukti pembayaran.
+
+Di **Kebutuhan**, tinjau draf pesan, standar mutu, serta simulasi Hemat, Dapur paling sedikit, dan Cadangan. Simulasi tidak mengubah persetujuan. Di **Pesanan**, periksa progres dapur, catat pemeriksaan, dan beri ulasan setelah penerimaan. Titik pengambilan opsional hanya untuk perbandingan jarak garis lurus di HP.
 
 Jika satu dapur berhenti, simulasikan dampaknya. Sepakati porsi yang dilepas dan biaya bersama dapur tersebut. Setelah insiden ditutup, terbitkan kebutuhan pengganti hanya untuk porsi yang dilepas. Biaya lama tetap diperhitungkan kecuali kedua pihak menyetujui pembebasan. Dapur pengganti harus menyatakan minat dan menyetujui usulan baru. Hanya pemesan yang boleh mengonfirmasi.
 

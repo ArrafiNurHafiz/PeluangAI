@@ -11,7 +11,7 @@ import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 
 enum class Page(val title: String) {
-    Login("PeluangAI"), Menu("Menu"), Requests("Kebutuhan"), Opportunities("Peluang"),
+    Login("PeluangAI"), Menu("Menu"), Requests("Kebutuhan"), CreateRequest("Kebutuhan"), Opportunities("Peluang"),
     Proposals("Pembagian"), Orders("Pesanan dan tugas"), Assistant("Asisten AI"),
     Profiles("Profil dan slot"), Assets("Aset"), Account("Akun")
 }

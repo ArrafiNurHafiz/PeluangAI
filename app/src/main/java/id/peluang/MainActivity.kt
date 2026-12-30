@@ -6,8 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,7 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -45,25 +48,24 @@ fun Peluang(model: AppModel) {
                     Login(model)
                 } else Column(Modifier.safeDrawingPadding().imePadding().wrapContentWidth(Alignment.CenterHorizontally)
                     .widthIn(max = 600.dp).fillMaxWidth()) {
+                    var supplier by rememberSaveable(model.username, model.isDemo) {
+                        mutableStateOf(model.isDemo && model.username in demoSuppliers)
+                    }
                     TopBar(model, inSection)
                     SessionNotice(model)
                     key(page) {
                         val scroll = rememberScrollState()
-                        val enter = remember { Animatable(0f) }
-                        LaunchedEffect(Unit) { enter.animateTo(1f, tween(190)) }
                         CompositionLocalProvider(LocalPageScroll provides scroll) {
-                            Column(Modifier.weight(1f).fillMaxWidth().graphicsLayer {
-                                translationY = (1f - enter.value) * 8.dp.toPx()
-                                alpha = .8f + .2f * enter.value
-                            }.verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+                            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
+                                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 when (page) {
                                     Page.Login -> Unit
-                                    Page.Menu -> Menu(model)
+                                    Page.Menu -> Menu(model, supplier) { supplier = it }
                                     Page.Account -> Account(model)
                                     Page.Assets -> Assets(model)
                                     Page.Profiles -> Profiles(model)
-                                    Page.Requests -> Requests(model)
+                                    Page.Requests, Page.CreateRequest -> Requests(model, startCreating = page == Page.CreateRequest)
                                     Page.Opportunities -> Opportunities(model)
                                     Page.Proposals -> Proposals(model)
                                     Page.Orders -> Orders(model)
@@ -90,24 +92,32 @@ internal fun SessionNotice(model: AppModel) {
 
 @Composable
 private fun TopBar(model: AppModel, inSection: Boolean) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (inSection) 4.dp else 20.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(90.dp)) {
-            if (inSection) {
-                val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-                IconButton({ back?.onBackPressed() ?: model.open(Page.Menu) }, enabled = !model.busy,
-                    modifier = Modifier.semantics { contentDescription = "Kembali" }) { Glyph(Mark.Back) }
-            }
-        }
-        Text(if (inSection) model.page.title else "PeluangAI", Modifier.weight(1f).semantics { heading() },
-            textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
-        Box(Modifier.width(90.dp), contentAlignment = Alignment.CenterEnd) {
-            if (!inSection) TextButton(model::logout, enabled = !model.busy) { Text("Keluar") }
-            else if (model.page != Page.Assistant && (model.page != Page.Account || model.isAdmin)) {
+        if (inSection) {
+            val back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            IconButton({ back?.onBackPressed() ?: model.open(Page.Menu) }, enabled = !model.busy,
+                modifier = Modifier.semantics { contentDescription = "Kembali" }) { Glyph(Mark.Back) }
+            Text(model.page.title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (model.page != Page.Assistant && (model.page != Page.Account || model.isAdmin)) {
                 TextButton(model::refresh, enabled = !model.busy) { Text("Perbarui", style = MaterialTheme.typography.labelMedium) }
             }
+        } else {
+            Wordmark()
+            Spacer(Modifier.weight(1f))
+            IconButton(model::refresh, Modifier.semantics { contentDescription = "Perbarui beranda" },
+                enabled = !model.busy) { Glyph(Mark.Refresh) }
+            TextButton(model::logout, enabled = !model.busy) { Text("Keluar", style = MaterialTheme.typography.labelMedium) }
         }
     }
+    if (inSection) HorizontalDivider()
+}
+
+@Composable
+internal fun Wordmark() {
+    Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(32.dp))
+    Spacer(Modifier.width(9.dp))
+    if (LocalDensity.current.fontScale < 1.5f) Text("PeluangAI", style = MaterialTheme.typography.titleLarge)
 }
 
 private val destinations = listOf(
@@ -118,47 +128,82 @@ private val destinations = listOf(
 @Composable
 private fun BottomBar(model: AppModel) {
     HorizontalDivider()
-    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, windowInsets = WindowInsets(0)) {
+    Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
         for ((page, icon, title) in destinations) {
-            NavigationBarItem(selected = model.page == page, onClick = {
-                if (model.page != page) model.open(page)
-            }, enabled = !model.busy, icon = { Glyph(icon) },
-                colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary),
-                label = { Text(title, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall) })
+            val active = model.page == page
+            val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(Modifier.weight(1f).selectable(active, enabled = !model.busy, role = Role.Tab) {
+                if (!active) model.open(page)
+            }.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Glyph(icon, tint, 23.dp)
+                Text(title, color = tint, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
+            }
         }
     }
 }
 
 @Composable
-private fun Menu(model: AppModel) {
+private fun Menu(model: AppModel, supplier: Boolean, switch: (Boolean) -> Unit) {
     val name = if (model.isDemo) demoBuyers[model.username] ?: demoSuppliers[model.username] else null
-    val supplier = model.isDemo && model.username in demoSuppliers
-    ScreenIntro("Halo, ${name ?: model.username}", when {
-        model.isDemo -> "Demo 30 menit · Data dipakai bersama"
-        model.isAdmin -> "Administrator"
-        else -> "Kelola pesanan dan usahamu."
-    })
-    Overview(model)
-    AssistantBanner(model, supplier)
-    if (supplier) BusinessMenu(model)
-    Heading("Kelola pesanan")
-    MenuTile(Mark.Request, Page.Requests.title, "Buat atau terbitkan permintaan") { model.open(Page.Requests) }
-    MenuTile(Mark.Split, Page.Proposals.title, "Tinjau harga dan setujui pembagian") { model.open(Page.Proposals) }
-    MenuTile(Mark.Bag, Page.Orders.title, "Pantau produksi, kendala, dan serah terima") { model.open(Page.Orders) }
-    if (!supplier) BusinessMenu(model)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Halo, ${name ?: model.username}", Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineMedium)
+            Hint(when {
+                model.isDemo -> "Demo 30 menit · Data bersama"
+                model.isAdmin -> "Administrator"
+                supplier -> "Jadwal dan pekerjaan usaha"
+                else -> "Pesanan dan kebutuhan acara"
+            })
+        }
+        if (LocalDensity.current.fontScale <= 1.3f) {
+            Image(painterResource(R.drawable.rantang), null, Modifier.width(98.dp).aspectRatio(1.1f))
+        }
+    }
+    Overview(model) {
+        Row(Modifier.fillMaxWidth().selectableGroup().background(MaterialTheme.colorScheme.surfaceContainerHigh, sheetShape)
+            .padding(4.dp)) {
+            for (business in listOf(false, true)) {
+                val selected = supplier == business
+                Surface(modifier = Modifier.weight(1f).selectable(selected, enabled = !model.busy, role = Role.Tab) {
+                    switch(business)
+                }, shape = controlShape, color = if (selected) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Box(Modifier.heightIn(min = 48.dp).padding(6.dp), contentAlignment = Alignment.Center) {
+                        Text(if (business) "Usaha saya" else "Pemesan", textAlign = TextAlign.Center,
+                            color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+        Button({ model.open(if (supplier) Page.Opportunities else Page.CreateRequest) },
+            Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = controlShape, enabled = !model.busy) {
+            Glyph(if (supplier) Mark.Shop else Mark.Add)
+            Spacer(Modifier.width(10.dp))
+            Text(if (supplier) "Cari peluang" else "Buat permintaan")
+        }
+        Column {
+            if (supplier) {
+                MenuTile(Mark.Bag, Page.Orders.title, "Lihat tugas dapur dan tenggat") { model.open(Page.Orders) }
+                MenuTile(Mark.Calendar, Page.Profiles.title, "Atur kapasitas, jadwal, dan tarif") { model.open(Page.Profiles) }
+                MenuTile(Mark.Box, Page.Assets.title, if (model.isAdmin) "Atur aset dan hak akses" else "Lihat aset yang bisa digunakan") {
+                    model.open(Page.Assets)
+                }
+            } else {
+                MenuTile(Mark.Request, Page.Requests.title, "Lihat draf dan permintaan yang terbit") { model.open(Page.Requests) }
+                MenuTile(Mark.Bag, Page.Orders.title, "Pantau produksi dan serah terima") { model.open(Page.Orders) }
+            }
+            MenuTile(Mark.Split, Page.Proposals.title, "Tinjau porsi, harga, dan persetujuan") { model.open(Page.Proposals) }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            MenuTile(Mark.Chat, "Tanya Asisten AI", if (supplier) "Bahas tarif dan kapasitas" else "Cek anggaran dan cari dapur") {
+                model.open(Page.Assistant)
+            }
+        }
+    }
     if (!model.isDemo) MenuTile(Mark.User, Page.Account.title,
         if (model.isAdmin) "Kelola anggota dan kata sandi" else "Ubah kata sandi") { model.open(Page.Account) }
-}
-
-@Composable
-private fun BusinessMenu(model: AppModel) {
-    Heading("Usaha saya")
-    MenuTile(Mark.Shop, Page.Opportunities.title, "Cari permintaan yang sesuai") { model.open(Page.Opportunities) }
-    MenuTile(Mark.Calendar, Page.Profiles.title, "Atur jadwal, tarif, dan kapasitas") { model.open(Page.Profiles) }
-    MenuTile(Mark.Box, Page.Assets.title, if (model.isAdmin) "Atur aset dan hak akses" else
-        "Lihat aset yang bisa digunakan") { model.open(Page.Assets) }
 }
 
 @Composable

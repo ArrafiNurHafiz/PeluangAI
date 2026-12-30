@@ -1,7 +1,15 @@
 package id.peluang
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -9,6 +17,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 private val criteria = listOf("Menu", "Porsi", "Kemasan", "Acuan foto", "Halal", "Alergi", "Serah terima")
@@ -105,19 +117,21 @@ internal fun ProductionProgress(model: AppModel, order: JSONObject, task: JSONOb
         else -> null
     }
     if (warning != null) Notice(warning)
-    if (active || stage in stages) Fact("Tahap terakhir", stageLabel(stage))
-    if (!task.isNull("submitted_at")) Fact("Diserahkan", "${wib(task.text("submitted_at"))} WIB")
-    if (!task.isNull("accepted_at")) Fact("Diterima", "${wib(task.text("accepted_at"))} WIB")
+    val reported = stages.indexOf(stage) + 1
+    if (reported > 0) {
+        Fact("Tahap $reported dari ${stages.size}", stageLabel(stage))
+    } else if (active) Hint(stageLabel(stage))
     val checkpoints = task.rows("checkpoints")
     if (checkpoints.isNotEmpty()) {
-        var expanded by remember { mutableStateOf(false) }
-        Secondary(if (expanded) "Ringkas progres" else "Riwayat progres (${checkpoints.size})") { expanded = !expanded }
-        if (expanded) for (item in checkpoints) {
+        Heading("Riwayat progres (${checkpoints.size})")
+        for (item in checkpoints) {
             Fact(stageLabel(item.text("stage")), "${wib(item.text("recorded_at"))} WIB")
         }
     }
+    if (!task.isNull("submitted_at")) Fact("Diserahkan", "${wib(task.text("submitted_at"))} WIB")
+    if (!task.isNull("accepted_at")) Fact("Diterima", "${wib(task.text("accepted_at"))} WIB")
     if (!order.getBoolean("is_owner") && active && !task.getBoolean("has_open_incident")) {
-        val next = stages.getOrNull(stages.indexOf(stage) + 1) ?: return
+        val next = stages.getOrNull(reported) ?: return
         Secondary("Catat tahap: ${stageLabel(next)}") {
             model.submit("Tahap produksi dicatat.", refresh = false) { api ->
                 update(api.post("tasks/${task.getLong("id")}/progress", json("stage" to next)))
@@ -127,6 +141,23 @@ internal fun ProductionProgress(model: AppModel, order: JSONObject, task: JSONOb
 }
 
 private val outcomes = listOf("true" to "Sesuai", "false" to "Tidak sesuai")
+
+@Composable
+private fun InspectionChoice(label: String, value: String, onChange: (String) -> Unit) {
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    val enabled = !LocalBusy.current
+    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+        for ((key, name) in outcomes) {
+            val selected = key == value
+            Row(Modifier.weight(if (key == "true") 0.42f else 0.58f).heightIn(min = 48.dp)
+                .selectable(selected, enabled, Role.RadioButton) { onChange(key) },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RadioButton(selected, onClick = null, enabled = enabled)
+                Text(name, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
 
 @Composable
 internal fun HandoffInspection(order: JSONObject, task: JSONObject, decision: @Composable (Boolean, JSONObject) -> Unit) {
@@ -141,8 +172,8 @@ internal fun HandoffInspection(order: JSONObject, task: JSONObject, decision: @C
     Heading("Periksa hasil")
     QualityTerms(order)
     Field("Jumlah diterima dari $expected $unit", amount, numeric = true) { amount = it }
-    Choice("Kemasan", packaging, outcomes) { packaging = it }
-    Choice("Menu, porsi, dan ketentuan lainnya", standard, outcomes) { standard = it }
+    InspectionChoice("Kemasan", packaging) { packaging = it }
+    InspectionChoice("Menu, porsi, dan ketentuan lainnya", standard) { standard = it }
     Field("Catatan untuk penyedia (opsional)", note) { note = it }
     val received = amount.trim().toIntOrNull()
     when {
@@ -151,7 +182,11 @@ internal fun HandoffInspection(order: JSONObject, task: JSONObject, decision: @C
         note.codePointCount(0, note.length) > 500 || '\u0000' in note -> Hint("Catatan maksimal 500 karakter tanpa NUL.")
         else -> {
             val passed = received == expected && packaging.toBoolean() && standard.toBoolean()
-            if (!passed) Notice("Hasil belum sesuai. Minta penyedia memperbaiki bagian ini sebelum menerimanya.")
+            when {
+                received != expected -> Notice("Jumlah diterima $received $unit, seharusnya $expected $unit. Minta revisi sebelum menerima hasil.")
+                !passed -> Notice("Hasil belum sesuai. Minta penyedia memperbaikinya sebelum diterima.")
+                else -> Fact("Pemeriksaan", "Sesuai")
+            }
             decision(passed, json(
                 "submitted_at" to task.opt("submitted_at"), "received_quantity" to received,
                 "packaging_ok" to packaging.toBoolean(), "standard_ok" to standard.toBoolean(), "note" to note.trim(),
@@ -164,16 +199,16 @@ internal fun HandoffInspection(order: JSONObject, task: JSONObject, decision: @C
 internal fun InspectionHistory(task: JSONObject, unit: String) {
     val inspections = task.rows("inspections")
     if (inspections.isEmpty()) return
-    var expanded by remember(task.text("status")) { mutableStateOf(task.text("status") == "revision") }
-    Secondary(if (expanded) "Ringkas pemeriksaan" else "Riwayat pemeriksaan (${inspections.size})") { expanded = !expanded }
-    if (!expanded) return
-    for (item in inspections.asReversed()) {
+    HorizontalDivider()
+    Heading("Riwayat pemeriksaan (${inspections.size})")
+    for ((index, item) in inspections.asReversed().withIndex()) {
+        if (index > 0) HorizontalDivider()
         val result = if (item.getBoolean("passed")) "Diterima" else "Revisi diminta"
-        Heading("$result · ${wib(item.text("inspected_at"))} WIB")
+        Fact(result, "${wib(item.text("inspected_at"))} WIB")
         Fact("Jumlah", "${item.getInt("received_quantity")} dari ${item.getInt("expected_quantity")} $unit")
         Fact("Kemasan", if (item.getBoolean("packaging_ok")) "Sesuai" else "Tidak sesuai")
         Fact("Ketentuan lain", if (item.getBoolean("standard_ok")) "Sesuai" else "Tidak sesuai")
-        if (item.text("note").isNotBlank()) Text(item.text("note"))
+        if (item.text("note").isNotBlank()) Text("Catatan: ${item.text("note")}")
     }
     Hint("Catatan per bagian ini bukan sertifikasi keamanan pangan.")
 }

@@ -1,5 +1,8 @@
 package id.peluang
 
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import org.json.JSONObject
 import java.util.Locale
@@ -47,38 +50,66 @@ internal fun planRoute(start: Point, pickup: List<Point>, end: Point): Route {
 
 @Composable
 internal fun Pickup(order: JSONObject, tasks: List<JSONObject>) {
-    if (!order.getBoolean("is_owner") || order.text("unit").lowercase() in listOf("hari", "sesi")) return
-    val providers = tasks.filter { it.text("status") in listOf("assigned", "revision") && it.text("stage") != "in_transit" }
-        .map { it.getLong("provider_id") }.distinct()
-    if (providers.isEmpty()) return
+    val unit = order.text("unit")
+    if (!order.getBoolean("is_owner") || unit.equals("hari", true) || unit.equals("sesi", true)) return
+    val amounts = remember(tasks) {
+        val totals = linkedMapOf<Long, Long>()
+        for (task in tasks) {
+            val status = task.text("status")
+            if ((status == "assigned" || status == "revision") && task.text("stage") != "in_transit") {
+                val id = task.getLong("provider_id")
+                totals[id] = (totals[id] ?: 0L) + task.getLong("quantity")
+            }
+        }
+        totals
+    }
+    if (amounts.isEmpty()) return
+    val providers = remember(amounts) { amounts.keys.toList() }
     var open by remember(providers) { mutableStateOf(false) }
-    Secondary(if (open) "Tutup dan hapus titik" else "Rencanakan penjemputan") { open = !open }
-    if (!open) return
-    Block("Urutan pengambilan") {
+    Block("Penjemputan dari ${providers.size} penyedia") {
+        if (!open) {
+            Secondary("Rencanakan penjemputan") { open = true }
+            return@Block
+        }
         Hint("Gunakan titik yang disetujui mitra. Koordinat hanya di layar ini, tanpa GPS atau pengiriman ke server.")
         var consent by remember(providers) { mutableStateOf(false) }
         Toggle("Saya mendapat izin menggunakan titik ini", consent) { consent = it }
-        if (!consent) return@Block
-        Hint("Tempel lintang, bujur. Contoh: -7.81, 110.37")
-        val fields = remember(providers) { List(providers.size + 2) { mutableStateOf("") } }
-        var result by remember(providers) { mutableStateOf<Route?>(null) }
-        var invalid by remember { mutableStateOf(false) }
-        fields.forEachIndexed { i, field ->
-            val label = when (i) { 0 -> "Berangkat"; fields.lastIndex -> "Tujuan acara"; else -> "Penyedia #${providers[i - 1]}" }
-            Field(label, field.value) { field.value = it; result = null; invalid = false }
+        if (consent) {
+            Heading("Titik pengambilan")
+            Hint("Tempel lintang, bujur. Contoh: -7.81, 110.37")
+            val fields = remember(providers) { List(providers.size + 2) { mutableStateOf("") } }
+            var result by remember(providers) { mutableStateOf<Route?>(null) }
+            var invalid by remember { mutableStateOf(false) }
+            fields.forEachIndexed { i, field ->
+                val label = when (i) {
+                    0 -> "Berangkat"
+                    fields.lastIndex -> "Tujuan acara"
+                    else -> "Penyedia #${providers[i - 1]}"
+                }
+                Field(label, field.value) { field.value = it; result = null }
+                if (invalid && point(field.value) == null) {
+                    Text("Isi lintang −90 sampai 90 dan bujur −180 sampai 180, dipisahkan koma.",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Action("Bandingkan jarak", fields.all { it.value.isNotBlank() }) {
+                val points = fields.mapNotNull { point(it.value) }
+                invalid = points.size != fields.size
+                if (!invalid) result = planRoute(points.first(), points.subList(1, points.lastIndex), points.last())
+            }
+            result?.let { route ->
+                fun km(value: Double) = String.format(Locale.forLanguageTag("id-ID"), "%.2f km", value)
+                HorizontalDivider()
+                Heading("Urutan pengambilan")
+                Fact("Urutan awal", km(route.originalKm))
+                Fact("Saran urutan", km(route.km))
+                Hint("Jarak garis lurus sampai tujuan, bukan jarak jalan atau waktu tempuh. Periksa rute sebelum berangkat.")
+                for ((n, i) in route.stops.withIndex()) {
+                    val id = providers[i]
+                    Fact("${n + 1}. Penyedia #$id", "${amounts.getValue(id)} $unit")
+                }
+            }
         }
-        if (invalid) Notice("Periksa lintang (−90 sampai 90) dan bujur (−180 sampai 180). Pisahkan dengan koma.")
-        Action("Bandingkan jarak", fields.all { it.value.isNotBlank() }) {
-            val points = fields.mapNotNull { point(it.value) }
-            invalid = points.size != fields.size
-            if (!invalid) result = planRoute(points.first(), points.subList(1, points.lastIndex), points.last())
-        }
-        result?.let { route ->
-            fun km(value: Double) = String.format(Locale.forLanguageTag("id-ID"), "%.2f km", value)
-            Fact("Urutan awal", km(route.originalKm))
-            Fact("Saran urutan", km(route.km))
-            route.stops.forEachIndexed { n, i -> Fact("Ambil ke-${n + 1}", "Penyedia #${providers[i]}") }
-            Hint("Estimasi garis lurus sampai tujuan, bukan jarak jalan atau waktu tempuh. Periksa rute sebelum berangkat.")
-        }
+        Secondary("Tutup dan hapus titik") { open = false }
     }
 }

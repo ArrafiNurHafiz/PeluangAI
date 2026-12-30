@@ -1,6 +1,7 @@
 package id.peluang
 
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -8,6 +9,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import org.json.JSONObject
 
 internal fun JSONObject.isCateringOrder(): Boolean = when (text("category").lowercase()) {
@@ -20,24 +26,31 @@ internal fun JSONObject.isCateringOrder(): Boolean = when (text("category").lowe
 
 @Composable
 internal fun RecoveryOptions(model: AppModel, tasks: List<JSONObject>, openIncident: (Long) -> Unit) {
-    val released = tasks.filter { it.getLong("released") > 0L }
-    val active = tasks.filter { it.text("status") != "cancelled" && it.text("status") != "accepted" }
+    val released = remember(tasks) { tasks.filter { it.getLong("released") > 0L } }
+    val active = remember(tasks) { tasks.filter { it.text("status") != "cancelled" && it.text("status") != "accepted" } }
     if (released.isEmpty() && active.isEmpty()) return
     Block("Pemulihan porsi") {
         for (task in released) {
             val id = task.getLong("id")
-            Secondary("Tinjau pemulihan tugas #$id · ${task.getLong("released")} dilepas") { openIncident(id) }
+            MenuTile(Mark.Split, "Tinjau pemulihan tugas #$id", "${task.getLong("released")} porsi dilepas · Buka riwayat insiden") {
+                openIncident(id)
+            }
         }
         if (active.isNotEmpty()) {
+            if (released.isNotEmpty()) HorizontalDivider()
+            Hint("Pilih tugas untuk melihat dampaknya jika satu dapur berhenti. Simulasi tidak mengubah pesanan atau kuota.")
             var selected by remember { mutableStateOf("") }
-            Choice("Jika satu dapur berhenti", selected, active.map { task ->
-                task.getLong("id").toString() to
-                    "Tugas #${task.getLong("id")} · Slot #${task.getLong("slot_id")} · ${task.getLong("quantity")} porsi"
-            }) { selected = it }
+            val options = remember(active) {
+                active.map { task ->
+                    task.getLong("id").toString() to
+                        "Tugas #${task.getLong("id")} · Slot #${task.getLong("slot_id")} · ${task.getLong("quantity")} porsi"
+                }
+            }
+            Choice("Tugas untuk simulasi", selected, options) { selected = it }
             val id = selected.toLongOrNull()
-            if (id != null && active.any { it.getLong("id") == id }) key(id) {
+            if (id != null && active.any { it.getLong("id") == id }) key(id, tasks) {
                 RecoveryReview(model, taskId = id)
-            } else Hint("Pilih tugas untuk simulasi. Pesanan dan kuota tidak berubah.")
+            }
         }
     }
 }
@@ -46,43 +59,40 @@ internal fun RecoveryOptions(model: AppModel, tasks: List<JSONObject>, openIncid
 private fun CostSummary(view: JSONObject, cost: Long, estimate: Boolean) {
     val changed = cost - view.getLong("incident_waived_idr")
     val balance = view.getLong("remaining_idr") - cost
-    val unit = view.text("unit")
-    Fact("Tetap tercakup", "${view.getLong("retained_quantity")} $unit")
-    Fact(if (view.getBoolean("simulation")) "Jika terlepas" else "Dilepas di insiden ini",
-        "${view.getLong("released_quantity")} $unit")
+    Heading("Biaya pengganti")
+    Fact("Dana tersedia", rupiah(view.getLong("remaining_idr")))
+    Fact(if (estimate) "Estimasi pengganti" else "Biaya usulan pengganti", rupiah(cost))
+    Fact("Perubahan biaya", if (changed > 0) "+${rupiah(changed)}" else rupiah(changed))
+    if (balance < 0) Notice("Kurang ${rupiah(-balance)}. Penggantian belum bisa dikonfirmasi.")
+    else Fact("Sisa setelah penggantian", rupiah(balance))
+    HorizontalDivider()
+    Heading("Perhitungan dana tersedia")
     Fact("Anggaran awal", rupiah(view.getLong("budget_idr")))
     Fact("Seluruh biaya lama", rupiah(view.getLong("old_cost_idr")))
     Fact("Total dibebaskan", rupiah(view.getLong("waived_idr")))
     if (!view.getBoolean("simulation")) Fact("Bebas biaya di insiden ini", rupiah(view.getLong("incident_waived_idr")))
-    Fact("Dana tersedia", rupiah(view.getLong("remaining_idr")))
-    Fact(if (estimate) "Estimasi pengganti" else "Biaya usulan pengganti", rupiah(cost))
-    Fact("Perubahan biaya", if (changed > 0) "+${rupiah(changed)}" else rupiah(changed))
-    if (balance < 0) Notice("Melebihi anggaran sebesar ${rupiah(-balance)}. Konfirmasi diblokir.")
-    else Fact("Sisa setelah penggantian", rupiah(balance))
 }
 
 @Composable
 private fun Candidates(view: JSONObject) {
     val unit = view.text("unit")
-    val shortage = view.getLong("shortage")
-    if (shortage > 0) Notice("Kapasitas masih kurang $shortage $unit. Estimasi hanya untuk porsi yang tersedia.")
-    if (!view.isNull("recovery_request_id")) {
-        Fact("Belum ada yang bersedia", "${view.getLong("willing_shortage")} $unit")
-    }
+    HorizontalDivider()
+    Heading("Calon pengganti")
     val candidates = view.rows("candidates")
     if (candidates.isEmpty()) {
         Hint("Belum ada slot pengganti yang cocok. Perbarui data setelah dapur menambah kapasitas.")
         return
     }
-    Heading("Calon pengganti")
-    Hint("Belum ada kuota yang dipesan. Hanya dapur yang menyatakan minat baru yang bisa masuk usulan.")
-    for (candidate in candidates) {
+    Hint("Kuota belum dipesan. Hanya dapur yang menyatakan minat baru yang bisa masuk usulan.")
+    for ((index, candidate) in candidates.withIndex()) {
         val amount = candidate.getLong("quantity")
         val rate = candidate.getLong("rate_idr")
-        HorizontalDivider()
-        Text("Dapur #${candidate.getLong("asset_id")} · Slot #${candidate.getLong("slot_id")}")
+        if (index > 0) HorizontalDivider()
+        Text("Dapur #${candidate.getLong("asset_id")} · Slot #${candidate.getLong("slot_id")}",
+            style = MaterialTheme.typography.titleSmall)
         Hint(if (candidate.getBoolean("interested")) "Berminat, belum dikonfirmasi" else "Belum menyatakan minat")
-        Fact("Tersedia", "${candidate.getLong("capacity")} $unit · ${rupiah(rate)} per $unit")
+        Fact("Tersedia", "${candidate.getLong("capacity")} $unit")
+        Fact("Tarif per $unit", rupiah(rate))
         if (amount > 0) Fact("Estimasi $amount $unit", rupiah(amount * rate))
     }
 }
@@ -95,26 +105,41 @@ internal fun RecoveryReview(
     var preview by remember(path, model.revision) { mutableStateOf<JSONObject?>(null) }
     var published by remember(path) { mutableStateOf<Long?>(null) }
     val view = preview
-    val label = when {
-        view != null -> "Perbarui perhitungan"
-        taskId != null -> "Simulasikan kehilangan dapur"
-        else -> "Tinjau biaya dan pengganti"
-    }
-    Secondary(label) { model.submit(refresh = false) { api -> preview = api.get(path) } }
+    fun calculate() = model.submit(refresh = false) { api -> preview = api.get(path) }
     if (view == null) {
+        Secondary(if (taskId != null) "Simulasikan kehilangan dapur" else "Tinjau biaya dan pengganti", onClick = ::calculate)
         RecoveryAdvice(model, taskId, incidentId)
         return
     }
     if (!view.isNull("recovery_order_id")) {
         Notice("Pengganti dikonfirmasi di pesanan #${view.getLong("recovery_order_id")} untuk ${view.getLong("released_quantity")} ${view.text("unit")} senilai ${rupiah(view.getLong("estimated_idr"))}.")
         if (openOrder != null) Secondary("Buka pesanan pengganti") { openOrder(view.getLong("recovery_order_id")) }
+        Secondary("Perbarui perhitungan", onClick = ::calculate)
         return
     }
+    val unit = view.text("unit")
+    val released = view.getLong("released_quantity")
+    val shortage = view.getLong("shortage")
+    val simulation = view.getBoolean("simulation")
+    val result = if (shortage > 0) "Masih kurang $shortage $unit" else "Kapasitas cukup untuk $released $unit"
+    Text(if (simulation) "Simulasi: ${result.replaceFirstChar { it.lowercaseChar() }}" else result,
+        Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.titleLarge,
+        color = if (shortage > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary)
+    Fact(if (simulation) "Perlu diganti" else "Dilepas di insiden ini", "$released $unit")
+    Fact("Tetap tercakup", "${view.getLong("retained_quantity")} $unit")
+    Secondary("Perbarui perhitungan", onClick = ::calculate)
     if (!view.getBoolean("delivery_possible")) {
         Notice("Waktu mulai sudah lewat. Permintaan pengganti tidak dapat dipesan lagi.")
         return
     }
-    if (taskId != null) Notice("Simulasi semua bagian dapur ini yang belum diterima, termasuk pemulihan. Biaya lama tetap dihitung tanpa pembebasan baru.")
+    Fact("Bisa diganti", "${released - shortage} dari $released $unit")
+    if (!view.isNull("recovery_request_id")) {
+        Fact("Belum ada yang bersedia", "${view.getLong("willing_shortage")} $unit")
+    }
+    if (simulation) Hint("Semua bagian dapur ini yang belum diterima ikut dihitung, termasuk pesanan pengganti. Biaya lama tetap berlaku.")
+    if (shortage > 0) Hint("Estimasi biaya hanya untuk jumlah yang bisa diganti.")
+    HorizontalDivider()
     CostSummary(view, view.getLong("estimated_idr"), estimate = true)
     Candidates(view)
     key(view, published) { RecoveryAdvice(model, taskId, incidentId) }
@@ -154,6 +179,9 @@ internal fun RecoveryBudget(model: AppModel, plan: JSONObject): Boolean {
     }
     val cost = plan.getLong("total_idr")
     Block("Pemulihan pesanan #${view.getLong("order_id")} · Insiden #$incidentId") {
+        val unit = view.text("unit")
+        Fact("Dilepas di insiden ini", "${view.getLong("released_quantity")} $unit")
+        Fact("Tetap tercakup", "${view.getLong("retained_quantity")} $unit")
         CostSummary(view, cost, estimate = false)
     }
     return cost <= view.getLong("remaining_idr")
